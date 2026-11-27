@@ -154,9 +154,9 @@ internal class RowndNativeEmailVerificationSession(
     private val context: Context,
 ) : NativeEmailVerificationSession {
     private val store = client.stateRepo.getStore()
-    private val transport = client.nativeEmailVerificationApiClient.client
+    private val transport by lazy { client.nativeEmailVerificationApiClient.client }
 
-    override fun captureOwner() = SuperTokensSessionBridge.captureVerificationOwner(context, store)
+    override fun captureOwner() = SuperTokensSessionBridge.captureVerificationOwner(context)
 
     override fun owns(owner: VerificationOwner) = SuperTokensSessionBridge.ownsVerification(context, owner)
 

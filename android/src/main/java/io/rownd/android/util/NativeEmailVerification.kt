@@ -44,7 +44,10 @@ internal class IssuedVerificationSession(
     val antiCSRF: String?,
 ) {
     fun completeTokens(): SuperTokensSessionBridge.SessionTokens? =
-        if (refreshToken != null && frontToken != null) {
+        if (
+            refreshToken != null &&
+            SuperTokensSessionBridge.isValidFrontToken(frontToken, SuperTokensSessionBridge.sessionUserId(accessToken))
+        ) {
             SuperTokensSessionBridge.SessionTokens(accessToken, refreshToken, frontToken, antiCSRF)
         } else null
 }
@@ -232,6 +235,7 @@ internal suspend fun probeVerificationSession(
 ): VerificationRefreshResult {
     val response = client.post("${request.apiDomain}${request.apiBasePath}/session/refresh") {
         capturedSessionRequest(tokens.refreshToken, tokens.antiCSRF, "session", NATIVE_EMAIL_RECOVERY_TIMEOUT_MILLIS)
+        setBody(OneShotBody(ByteArray(0)))
     }
     return when {
         response.status == HttpStatusCode.Unauthorized && response.headers["front-token"].equals("remove", ignoreCase = true) ->

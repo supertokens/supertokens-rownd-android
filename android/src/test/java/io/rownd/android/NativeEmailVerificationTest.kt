@@ -52,6 +52,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -147,6 +148,7 @@ class NativeEmailVerificationTest {
         var requestBody: String? = null
         var requestTimeoutMillis: Long? = null
         var socketTimeoutMillis: Long? = null
+        val replacementFrontToken = encodeFrontToken("""{"uid":"user-a","up":{},"ate":9999999999000}""")
         val engine = MockEngine { request ->
             requestMethod = request.method
             requestUrl = request.url.toString()
@@ -160,7 +162,7 @@ class NativeEmailVerificationTest {
                     HttpHeaders.ContentType to listOf("application/json"),
                     "st-access-token" to listOf("replacement-access"),
                     "st-refresh-token" to listOf("replacement-refresh"),
-                    "front-token" to listOf("replacement-front"),
+                    "front-token" to listOf(replacementFrontToken),
                     "anti-csrf" to listOf("replacement-csrf"),
                 ),
             )
@@ -182,7 +184,7 @@ class NativeEmailVerificationTest {
 
         assertEquals("OK", result.status)
         assertEquals(
-            SessionTokens("replacement-access", "replacement-refresh", "replacement-front", "replacement-csrf"),
+            SessionTokens("replacement-access", "replacement-refresh", replacementFrontToken, "replacement-csrf"),
             result.issuedSession?.completeTokens(),
         )
         assertTrue("Results must not print tokens", !result.toString().contains("replacement-access"))
@@ -402,17 +404,17 @@ class NativeEmailVerificationTest {
     }
 
     @Test
-    fun `verification and revocation do not replay after a 503 with immediate retry requested`() = runBlocking {
+    fun `verification revocation and recovery probe do not replay after a 503 with immediate retry requested`() = runBlocking {
         assertNoOkHttpReplay(503)
     }
 
     @Test
-    fun `verification and revocation do not replay after a 408 even with OkHttp retries enabled`() = runBlocking {
+    fun `verification revocation and recovery probe do not replay after a 408 even with OkHttp retries enabled`() = runBlocking {
         assertNoOkHttpReplay(408)
     }
 
     private suspend fun assertNoOkHttpReplay(status: Int) {
-        for (verify in listOf(true, false)) {
+        for (operation in listOf("verify", "revoke", "probe")) {
             MockWebServer().use { server ->
                 server.start(InetAddress.getLoopbackAddress(), 0)
                 server.enqueue(MockResponse().setResponseCode(status).setHeader("Retry-After", "0"))
@@ -425,22 +427,36 @@ class NativeEmailVerificationTest {
                 val transport = verificationTransport(engine)
                 val request = verificationRequest().copy(apiDomain = url)
                 try {
-                    val error = runCatching {
-                        if (verify) performNativeEmailVerification(transport.client, request, captured)
-                        else revokeIssuedVerificationSession(transport.client, request, issued)
-                    }.exceptionOrNull()
-                    val path = if (verify) "/auth/user/email/verify?rowndPendingVerificationId=pending-123" else "/auth/signout"
+                    val outcome = runCatching {
+                        when (operation) {
+                            "verify" -> performNativeEmailVerification(transport.client, request, captured)
+                            "revoke" -> revokeIssuedVerificationSession(transport.client, request, issued)
+                            else -> probeVerificationSession(transport.client, request, captured)
+                        }
+                    }
+                    val path = when (operation) {
+                        "verify" -> "/auth/user/email/verify?rowndPendingVerificationId=pending-123"
+                        "revoke" -> "/auth/signout"
+                        else -> "/auth/session/refresh"
+                    }
                     assertEquals("Unexpected request count for $path after HTTP $status", 1, server.requestCount)
                     val received = server.takeRequest(1, TimeUnit.SECONDS)!!
                     assertEquals("POST", received.method)
                     assertEquals(path, received.path)
-                    if (verify) {
-                        assertEquals("Email verification failed with HTTP $status", error?.message)
-                        assertEquals("""{"method":"token","token":"opaque-token"}""",
-                            Json.parseToJsonElement(received.body.readUtf8()).toString())
-                    } else {
-                        assertEquals(status, (error as VerificationSessionRevocationException).statusCode)
-                        assertEquals(0L, received.bodySize)
+                    when (operation) {
+                        "verify" -> {
+                            assertEquals("Email verification failed with HTTP $status", outcome.exceptionOrNull()?.message)
+                            assertEquals("""{"method":"token","token":"opaque-token"}""",
+                                Json.parseToJsonElement(received.body.readUtf8()).toString())
+                        }
+                        "revoke" -> {
+                            assertEquals(status, (outcome.exceptionOrNull() as VerificationSessionRevocationException).statusCode)
+                            assertEquals(0L, received.bodySize)
+                        }
+                        else -> {
+                            assertEquals(VerificationRefreshResult.Unknown, outcome.getOrThrow())
+                            assertEquals(0L, received.bodySize)
+                        }
                     }
                 } finally {
                     transport.close()
@@ -579,6 +595,56 @@ class NativeEmailVerificationTest {
                     body
                 ).toByteArray())
         }
+    }
+
+    @Test
+    fun `malformed front-token responses stay revocable without becoming installable tokens`() = runBlocking {
+        val replacementAccess = jwt("user-a", "s1")
+        val malformedFrontTokens = listOf(
+            "not-base64!!!",
+            encodeFrontToken("not json"),
+            encodeFrontToken("""{"up":{},"ate":9999999999000}"""),
+            encodeFrontToken("""{"uid":"user-a","ate":9999999999000}"""),
+            encodeFrontToken("""{"uid":"user-a","up":{}}"""),
+            encodeFrontToken("""{"uid":"user-a","up":{},"ate":"9999999999000"}"""),
+            encodeFrontToken("""{"uid":"user-b","up":{},"ate":9999999999000}"""),
+        )
+        for (frontToken in malformedFrontTokens) {
+            val client = HttpClient(MockEngine {
+                respond(
+                    content = """{"status":"OK"}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(
+                        HttpHeaders.ContentType to listOf("application/json"),
+                        "st-access-token" to listOf(replacementAccess),
+                        "st-refresh-token" to listOf("replacement-refresh"),
+                        "front-token" to listOf(frontToken),
+                        "anti-csrf" to listOf("replacement-csrf"),
+                    ),
+                )
+            }) { install(ContentNegotiation) { json() } }
+            try {
+                val result = performNativeEmailVerification(client, verificationRequest(), captured)
+                assertEquals(replacementAccess, result.issuedSession?.accessToken)
+                assertEquals("replacement-csrf", result.issuedSession?.antiCSRF)
+                assertNull("Malformed front-token must not produce completeTokens: $frontToken",
+                    result.issuedSession?.completeTokens())
+                assertEquals(VerificationRefreshResult.Unknown,
+                    probeVerificationSession(client, verificationRequest(), captured))
+            } finally {
+                client.close()
+            }
+        }
+    }
+
+    private fun encodeFrontToken(json: String): String =
+        Base64.getEncoder().withoutPadding().encodeToString(json.toByteArray())
+
+    private fun jwt(sub: String, handle: String): String {
+        val payload = Base64.getUrlEncoder().withoutPadding().encodeToString(
+            """{"sub":"$sub","sessionHandle":"$handle","tId":"public"}""".toByteArray()
+        )
+        return "e30.$payload.signature"
     }
 
     @Test

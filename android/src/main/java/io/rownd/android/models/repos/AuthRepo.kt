@@ -35,12 +35,6 @@ import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
-import java.util.Base64
 import java.util.Date
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -239,14 +233,11 @@ class AuthRepo @Inject constructor() {
     }
 
     private fun validateMigrationSessionHeaders(accessToken: String, frontToken: String) {
+        val now = System.currentTimeMillis()
         val valid = runCatching {
-            val now = System.currentTimeMillis()
-            val front = Json.parseToJsonElement(String(Base64.getDecoder().decode(frontToken), Charsets.UTF_8)).jsonObject
-            val uid = front["uid"]?.jsonPrimitive
-            val expiry = front["ate"]?.jsonPrimitive
-            SuperTokensSessionBridge.isLikelySuperTokensToken(accessToken) && (JWT(accessToken).expiresAt?.time ?: 0) > now &&
-                uid?.isString == true && uid.content.isNotBlank() && front["up"] is JsonObject &&
-                expiry?.isString == false && (expiry.longOrNull ?: 0) > now
+            SuperTokensSessionBridge.isLikelySuperTokensToken(accessToken) &&
+                (JWT(accessToken).expiresAt?.time ?: 0) > now &&
+                SuperTokensSessionBridge.isValidFrontToken(frontToken, minExpiryMillis = now)
         }.getOrDefault(false)
         if (!valid) throw RowndException("Migration response contains malformed or expired session headers")
     }

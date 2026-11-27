@@ -28,7 +28,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -289,19 +292,49 @@ object SuperTokensSessionBridge {
         override fun toString() = "SessionTokens([redacted])"
     }
 
+    internal fun sessionUserId(token: String?): String? {
+        val payload = token?.let(::claims) ?: return null
+        return listOf("sub", "userId").firstNotNullOfOrNull { name ->
+            (payload[name] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    internal fun isValidFrontToken(
+        frontToken: String?,
+        expectedUserId: String? = null,
+        minExpiryMillis: Long? = null,
+    ): Boolean {
+        if (frontToken.isNullOrBlank()) return false
+        return runCatching {
+            val decoded = Base64.getDecoder().decode(frontToken)
+            val front = Json.parseToJsonElement(String(decoded, Charsets.UTF_8)).jsonObject
+            val uid = front["uid"]?.jsonPrimitive
+            val ate = front["ate"]?.jsonPrimitive
+            val validAte = ate != null && !ate.isString && (
+                ate.longOrNull?.let { minExpiryMillis == null || it > minExpiryMillis }
+                    ?: ate.doubleOrNull?.let { it.isFinite() && (minExpiryMillis == null || it > minExpiryMillis.toDouble()) }
+                    ?: false
+            )
+            uid?.isString == true &&
+                uid.content.isNotBlank() &&
+                (expectedUserId.isNullOrBlank() || uid.content == expectedUserId) &&
+                front["up"] is JsonObject &&
+                validAte
+        }.getOrDefault(false)
+    }
+
     internal class VerificationOwner(
         val tokens: SessionTokens,
         val identity: SessionIdentity,
         val signOutGeneration: Long,
         val signInGeneration: Long,
-        val storeAccessToken: String?,
     )
 
-    internal fun captureVerificationOwner(context: Context, store: Store<GlobalState, StateAction>): VerificationOwner? =
+    internal fun captureVerificationOwner(context: Context): VerificationOwner? =
         synchronized(sessionCommitLock) {
             val tokens = readSessionTokens(context) ?: return@synchronized null
             val identity = sessionIdentity(tokens.accessToken) ?: return@synchronized null
-            VerificationOwner(tokens, identity, currentSignOutGeneration(), signInGeneration, store.currentState.auth.accessToken)
+            VerificationOwner(tokens, identity, currentSignOutGeneration(), signInGeneration)
         }
 
     private fun authGenerationsMatch(owner: VerificationOwner) =
@@ -331,14 +364,18 @@ object SuperTokensSessionBridge {
         owner: VerificationOwner,
         tokens: SessionTokens,
         refreshedFrom: SessionTokens? = null,
-    ): Boolean = bootstrapSessionIfCurrent(
-        context, tokens.accessToken, tokens.refreshToken, tokens.frontToken, tokens.antiCSRF,
-        replaceExisting = true, expectedSignOutGeneration = owner.signOutGeneration,
-        isCurrent = {
-            ownsVerification(context, owner) && (refreshedFrom == null || readSessionTokens(context) == refreshedFrom)
-        },
-        onCommitted = { store.dispatch(StateAction.AdoptNativeSession(tokens.accessToken)) },
-    )
+    ): Boolean {
+        val expectedUserId = sessionUserId(tokens.accessToken) ?: owner.identity.userId?.takeIf { it.isNotBlank() }
+        if (!isValidFrontToken(tokens.frontToken, expectedUserId)) return false
+        return bootstrapSessionIfCurrent(
+            context, tokens.accessToken, tokens.refreshToken, tokens.frontToken, tokens.antiCSRF,
+            replaceExisting = true, expectedSignOutGeneration = owner.signOutGeneration,
+            isCurrent = {
+                ownsVerification(context, owner) && (refreshedFrom == null || readSessionTokens(context) == refreshedFrom)
+            },
+            onCommitted = { store.dispatch(StateAction.AdoptNativeSession(tokens.accessToken)) },
+        )
+    }
 
     internal fun ownsVerificationProfile(context: Context, owner: VerificationOwner, accessToken: String): Boolean =
         synchronized(sessionCommitLock) {
@@ -453,6 +490,7 @@ object SuperTokensSessionBridge {
             "bootstrapSession must be called off the main thread"
         }
         if (expectedSignOutGeneration != currentSignOutGeneration() || !isCurrent()) return false
+        if (frontToken != null && !isValidFrontToken(frontToken)) return false
         if (!replaceExisting && SuperTokens.doesSessionExist(context)) return false
         debugLog("Bootstrapping SuperTokens session from Rownd Hub auth result")
 

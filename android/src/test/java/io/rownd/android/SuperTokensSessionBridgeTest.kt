@@ -90,4 +90,47 @@ class SuperTokensSessionBridgeTest {
         assertFalse(SuperTokensSessionBridge.isOtherSessionOfSameUser(sessionJwt("user-a", null), sessionJwt("user-a", "s1")))
         assertFalse(SuperTokensSessionBridge.isOtherSessionOfSameUser(original, "legacy-token"))
     }
+
+    @Test
+    fun `isValidFrontToken accepts well-formed tokens and rejects malformed or mismatched ones`() {
+        fun encodeFront(json: String) = Base64.getEncoder().withoutPadding().encodeToString(json.toByteArray())
+        fun encodePaddedFront(json: String) = Base64.getEncoder().encodeToString(json.toByteArray())
+
+        val valid = encodeFront("""{"uid":"user-a","up":{"role":"member"},"ate":9999999999000}""")
+        val validPadded = encodePaddedFront("""{"uid":"user-a","up":{},"ate":1700000000000.0}""")
+        assertTrue(SuperTokensSessionBridge.isValidFrontToken(valid))
+        assertTrue(SuperTokensSessionBridge.isValidFrontToken(valid, expectedUserId = "user-a"))
+        assertTrue(SuperTokensSessionBridge.isValidFrontToken(valid, expectedUserId = "user-a", minExpiryMillis = 1000L))
+        assertTrue(SuperTokensSessionBridge.isValidFrontToken(validPadded, expectedUserId = "user-a"))
+        assertFalse(SuperTokensSessionBridge.isValidFrontToken(valid, expectedUserId = "user-b"))
+        assertFalse(SuperTokensSessionBridge.isValidFrontToken(valid, minExpiryMillis = 9999999999000L))
+
+        val malformed = listOf(
+            null,
+            "",
+            "   ",
+            "remove",
+            "not-base64!!!",
+            encodeFront("not json"),
+            encodeFront("[]"),
+            encodeFront("null"),
+            encodeFront("""{"up":{},"ate":9999999999000}"""),
+            encodeFront("""{"uid":"","up":{},"ate":9999999999000}"""),
+            encodeFront("""{"uid":"   ","up":{},"ate":9999999999000}"""),
+            encodeFront("""{"uid":123,"up":{},"ate":9999999999000}"""),
+            encodeFront("""{"uid":"user-a","ate":9999999999000}"""),
+            encodeFront("""{"uid":"user-a","up":null,"ate":9999999999000}"""),
+            encodeFront("""{"uid":"user-a","up":[],"ate":9999999999000}"""),
+            encodeFront("""{"uid":"user-a","up":"bad","ate":9999999999000}"""),
+            encodeFront("""{"uid":"user-a","up":{}}"""),
+            encodeFront("""{"uid":"user-a","up":{},"ate":null}"""),
+            encodeFront("""{"uid":"user-a","up":{},"ate":"9999999999000"}"""),
+            encodeFront("""{"uid":"user-a","up":{},"ate":true}"""),
+            encodeFront("""{"uid":"user-a","up":{},"ate":{}}"""),
+            encodeFront("""{"uid":"user-a","up":{},"ate":1e400}"""),
+        )
+        malformed.forEach { candidate ->
+            assertFalse("Expected front-token to be rejected: $candidate", SuperTokensSessionBridge.isValidFrontToken(candidate, "user-a"))
+        }
+    }
 }

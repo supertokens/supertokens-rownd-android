@@ -42,7 +42,6 @@ class NativeEmailVerifierTest {
         var signOuts = 0L
         var signIns = 0L
         var endpoint = request.apiDomain
-        var captured: VerificationOwner? = null
         val sends = mutableListOf<Pair<NativeEmailVerificationRequest, SessionTokens>>()
         val revoked = mutableListOf<Pair<NativeEmailVerificationRequest, String>>()
         val profileLoads = mutableListOf<String>()
@@ -59,7 +58,7 @@ class NativeEmailVerifierTest {
 
         override fun captureOwner(): VerificationOwner? = native?.let {
             val identity = if (it == b) SessionIdentity("b0", "b", "public") else SessionIdentity("s0", "a", "public")
-            VerificationOwner(it, identity, signOuts, signIns, store).also { owner -> captured = owner }
+            VerificationOwner(it, identity, signOuts, signIns)
         }
 
         override fun owns(owner: VerificationOwner) =
@@ -155,7 +154,6 @@ class NativeEmailVerifierTest {
         val result = NativeEmailVerifier(backgroundScope, warn = {}).verify(request, session)
         runCurrent()
 
-        assertNull(session.captured!!.storeAccessToken)
         assertEquals("OK", result.await())
         assertEquals(s1, session.native)
         assertEquals(s1.accessToken, session.store)
@@ -399,11 +397,49 @@ class NativeEmailVerifierTest {
         assertTrue(session.revoked.isEmpty())
     }
 
+    @Test
+    fun `malformed front-token fails install without clearing S0 and revokes S1`() = runTest {
+        fun encodeFront(json: String) = Base64.getEncoder().withoutPadding().encodeToString(json.toByteArray())
+        val malformedFrontTokens = listOf(
+            "not-base64!!!",
+            encodeFront("not json"),
+            encodeFront("""{"up":{},"ate":9999999999000}"""),
+            encodeFront("""{"uid":"","up":{},"ate":9999999999000}"""),
+            encodeFront("""{"uid":"b","up":{},"ate":9999999999000}"""),
+            encodeFront("""{"uid":"a","ate":9999999999000}"""),
+            encodeFront("""{"uid":"a","up":[],"ate":9999999999000}"""),
+            encodeFront("""{"uid":"a","up":{}}"""),
+            encodeFront("""{"uid":"a","up":{},"ate":"9999999999000"}"""),
+            encodeFront("""{"uid":"a","up":{},"ate":1e400}"""),
+        )
+        for (badFrontToken in malformedFrontTokens) {
+            val session = FakeSession().apply {
+                response = {
+                    NativeEmailVerificationResult(
+                        "OK",
+                        IssuedVerificationSession(s1.accessToken, s1.refreshToken, badFrontToken, s1.antiCSRF),
+                    )
+                }
+            }
+            val result = NativeEmailVerifier(backgroundScope, warn = {}).verify(request, session)
+            runCurrent()
+            assertTrue("Expected failure for malformed front-token: $badFrontToken", runCatching { result.await() }.isFailure)
+            assertEquals("S0 must not be cleared for malformed front-token: $badFrontToken", s0, session.native)
+            assertEquals("Store must stay on S0 for malformed front-token: $badFrontToken", s0.accessToken, session.store)
+            assertEquals("S1 must be revoked for malformed front-token: $badFrontToken",
+                listOf(request to s1.accessToken), session.revoked)
+            assertTrue(session.profileLoads.isEmpty())
+        }
+    }
+
     private fun tokens(user: String, handle: String): SessionTokens {
         val payload = Base64.getUrlEncoder().withoutPadding().encodeToString(
             """{"sub":"$user","sessionHandle":"$handle","tId":"public"}""".toByteArray()
         )
-        return SessionTokens("e30.$payload.signature", "refresh-$handle", "front-$handle", "csrf-$handle")
+        val frontToken = Base64.getEncoder().withoutPadding().encodeToString(
+            """{"uid":"$user","up":{},"ate":9999999999000}""".toByteArray()
+        )
+        return SessionTokens("e30.$payload.signature", "refresh-$handle", frontToken, "csrf-$handle")
     }
 
     private fun SessionTokens.issued() = IssuedVerificationSession(accessToken, refreshToken, frontToken, antiCSRF)
