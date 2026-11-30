@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -78,6 +79,9 @@ class NativeSignInHandoffInstrumentedTest {
                             // Serve the fixture before the first navigation, so a late DNS
                             // failure cannot replace the document with the offline page.
                             view?.webViewClient = object : WebViewClient() {
+                                override fun onRenderProcessGone(webView: WebView, detail: RenderProcessGoneDetail) =
+                                    (webView as RowndWebView).rowndWebViewClient.onRenderProcessGone(webView, detail)
+
                                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?) =
                                     WebResourceResponse("text/html", "UTF-8", DOCUMENT.byteInputStream())
 

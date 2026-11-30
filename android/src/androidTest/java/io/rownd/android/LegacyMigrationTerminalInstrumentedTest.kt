@@ -3,6 +3,7 @@ package io.rownd.android
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -281,6 +282,9 @@ class LegacyMigrationTerminalInstrumentedTest {
                 view.setIsLoading = { if (!it) loaded.countDown() }
                 assertTrue("Production secure bridge must be available", view.secureHubMessagingAvailable)
                 view.webViewClient = object : WebViewClient() {
+                    override fun onRenderProcessGone(webView: WebView, detail: RenderProcessGoneDetail) =
+                        (webView as RowndWebView).rowndWebViewClient.onRenderProcessGone(webView, detail)
+
                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) = WebResourceResponse(
                         "text/html", "UTF-8", """
                             <!doctype html><html><body><script>
