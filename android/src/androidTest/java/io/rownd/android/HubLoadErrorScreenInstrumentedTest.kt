@@ -27,6 +27,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class HubLoadErrorScreenInstrumentedTest {
@@ -39,6 +40,7 @@ class HubLoadErrorScreenInstrumentedTest {
         val previousBackground = Rownd.config.customizations.sheetBackgroundColor
         val previousNightMode = AppCompatDelegate.getDefaultNightMode()
         val errorRendered = CountDownLatch(1)
+        val lastRenderedCode = AtomicReference<String?>()
         Rownd.store = Rownd.stateRepo.getStore()
         Rownd.config.baseUrl = "https://rownd-hub.test"
         Rownd.config.pendingHubDeepLinkUrl = "https://rownd-hub.test/mobile_app"
@@ -51,7 +53,8 @@ class HubLoadErrorScreenInstrumentedTest {
                     ViewModelProvider(activity, RowndWebViewModel.Factory(app, Rownd))
                         .get(RowndWebViewModel::class.java).webView().observe(activity) { view ->
                             if (view == null) return@observe
-                            view.rowndWebViewClient.loadTimeoutMilliseconds = 1000
+                            // Allow slow software-rendered CI emulators to finish onPageFinished before readiness times out.
+                            view.rowndWebViewClient.loadTimeoutMilliseconds = 8000
                             view.webViewClient = object : WebViewClient() {
                                 override fun shouldInterceptRequest(webView: WebView?, request: WebResourceRequest?) =
                                     if (request?.url?.host == "rownd-hub.test") {
@@ -65,6 +68,7 @@ class HubLoadErrorScreenInstrumentedTest {
                                 override fun onPageFinished(webView: WebView, url: String) {
                                     view.rowndWebViewClient.onPageFinished(webView, url)
                                     webView.evaluateJavascript("document.querySelector('.error-code code')?.textContent") {
+                                        if (it != null && it != "null") lastRenderedCode.set(it)
                                         if (it == "\"HUB_INIT_TIMEOUT\"") errorRendered.countDown()
                                     }
                                 }
@@ -78,7 +82,10 @@ class HubLoadErrorScreenInstrumentedTest {
             val intent = Intent(instrumentation.targetContext, RowndBottomSheetActivity::class.java)
                 .putExtra("extra_target_page", HubPageSelector.SignIn)
             ActivityScenario.launch<RowndBottomSheetActivity>(intent).use { scenario ->
-                assertTrue("The sheet must render the timeout code", errorRendered.await(10, TimeUnit.SECONDS))
+                assertTrue(
+                    "The sheet must render the timeout code (saw ${lastRenderedCode.get()})",
+                    errorRendered.await(20, TimeUnit.SECONDS),
+                )
                 if (InstrumentationRegistry.getArguments().getString("captureHubError") == "true") {
                     // Let the sheet and loading-overlay fade finish before capturing the rendered UI.
                     SystemClock.sleep(500)

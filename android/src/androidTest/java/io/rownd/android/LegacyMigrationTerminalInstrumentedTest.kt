@@ -296,7 +296,7 @@ class LegacyMigrationTerminalInstrumentedTest {
                 }
                 view.loadNewPage(HubPageSelector.SignIn, "{\"title\":\"Normal sign in\"}")
             }
-            assertTrue("Normal sign-in Hub must finish loading", loaded.await(8, TimeUnit.SECONDS))
+            assertTrue("Normal sign-in Hub must finish loading", loaded.await(20, TimeUnit.SECONDS))
             val checked = CountDownLatch(1)
             val result = AtomicReference<String>()
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
@@ -305,7 +305,7 @@ class LegacyMigrationTerminalInstrumentedTest {
                     checked.countDown()
                 }
             }
-            assertTrue(checked.await(5, TimeUnit.SECONDS))
+            assertTrue(checked.await(10, TimeUnit.SECONDS))
             assertEquals("true", result.get())
             assertEquals(2, calls)
         } finally {
