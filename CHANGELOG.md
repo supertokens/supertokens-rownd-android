@@ -1,5 +1,7 @@
 
 
+## [0.1.20](https://github.com/supertokens/supertokens-rownd-android/compare/v0.1.19...v0.1.20) (2026-11-30)
+
 ## [0.1.19](https://github.com/supertokens/supertokens-rownd-android/compare/v0.1.18...v0.1.19) (2026-11-05)
 
 

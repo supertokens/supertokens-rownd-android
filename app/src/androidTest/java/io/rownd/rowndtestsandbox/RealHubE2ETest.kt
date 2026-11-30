@@ -43,7 +43,6 @@ import org.json.JSONTokener
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -174,21 +173,22 @@ class RealHubE2ETest {
         if (remaining > 0) SystemClock.sleep(remaining)
         assertTrue(System.currentTimeMillis() - original.getLong("timeCreated") >= minimumAge * 1000)
         println("DRAFT_EMAIL_INITIATION coreCreatedAt=${original.getLong("timeCreated")} ageMs=${System.currentTimeMillis() - original.getLong("timeCreated")}")
-        openAccountEmail()
-        evaluateInHub("""
-            const input = document.querySelector('[data-testid="rownd-ui-profile-field-email"]');
-            input.value = ${JSONObject.quote(destination)};
-            input.dispatchEvent(new Event('input', { bubbles: true }));
+        clickResource("e2e.action.manage-account")
+        actOnWebElement("[data-testid='rownd-ui-profile-field-email']", """
+            element.value = ${JSONObject.quote(destination)};
+            element.dispatchEvent(new Event('input', { bubbles: true }));
         """.trimIndent())
-        waitForWebElement("[data-testid='rownd-ui-profile-field-email']", expectedValue = destination)
-        clickHubControl("[data-testid='rownd-ui-profile-save']")
-        waitForWebElement("[data-testid='rownd-ui-profile-email-confirmation']")
+        clickHubButton("[data-testid='rownd-ui-profile-save']")
+        waitForWebElement(
+            "#rph-profile-email-confirmation-description",
+            text = "You are about to change your email address to $destination. Please confirm this action.",
+        )
         assertEquals(email, getBackendUserData().getString("email"))
-        clickHubControl("[data-testid='rownd-ui-profile-email-confirmation'] button:first-of-type")
+        clickHubButton("[data-testid='rownd-ui-profile-email-confirmation'] button", text = "Continue")
         var verificationSessionHandle = originalHandle
         var verificationAccessToken = originalAccessToken
         if (secureAged) {
-            waitForText("Please sign in again to confirm it’s you before changing your email address.")
+            waitForWebElement("[data-testid='rownd-ui-email-change-sign-in-explanation']")
             assertEquals(0, harnessCounters().getInt("verificationEmail"))
             val rejectedUpdates = getHarness("/test/email-updates").getJSONArray("updates")
             assertEquals(1, rejectedUpdates.length())
@@ -197,9 +197,9 @@ class RealHubE2ETest {
             assertEquals(0, harnessCounters().getInt("verificationEmail"))
             enterEmailChallenge(email)
             assertEquals(0, harnessCounters().getInt("verificationEmail"))
-            submitOtp(waitForCapture(email).getString("userInputCode"))
+            submitOtp(waitForCapture(email, passwordlessEmailCount = 2).getString("userInputCode"))
             try {
-                waitForText("Verify your new email")
+                waitForWebElement("[data-testid='rownd-ui-profile-email-verification-pending']")
             } catch (failure: ComposeTimeoutException) {
                 captureResumedEmailState(EmailResumePhase.REAUTH_TIMEOUT)
                 throw failure
@@ -212,6 +212,8 @@ class RealHubE2ETest {
             assertEquals(original.getString("userId"), resumed.getString("userId"))
             assertEquals("public", resumed.getString("tenantId"))
             println("SECURE_EMAIL_SR_ADOPTED sameOwner=true newHandle=true destinationMailAfterExistingAccountSignIn=true")
+        } else {
+            waitForWebElement("[data-testid='rownd-ui-profile-email-verification-pending']")
         }
         val link = Uri.parse(waitForCapture(destination).getString("emailVerifyLink"))
         assertEquals(email, getBackendUserData().getString("email"))
@@ -266,8 +268,9 @@ class RealHubE2ETest {
             println("DRAFT_EMAIL_EXPLICIT_PUBLIC_REFRESH profileMatches=true")
         }
         waitUntil("verified canonical email in native profile", 30_000) { Rownd.state.value.user.data["email"] == destination }
-        clickHubControl("[data-testid='rownd-ui-email-verification-close']")
-        waitUntil("verification sheet to close") { !hasActiveBottomSheetActivity() }
+        clickHubButton("[data-testid='rownd-ui-email-verification-close']") {
+            !hasActiveBottomSheetActivity()
+        }
         val beforeReopen = getHarness("/test/http-statuses").getJSONArray("requests").length()
         openAccountEmail(expectedValue = destination)
         assertEquals(replacementHandle, sessionHandle(runBlocking { Rownd.getAccessToken() }))
@@ -308,8 +311,9 @@ class RealHubE2ETest {
             val heldAt = SystemClock.elapsedRealtime()
             when (interruption) {
                 VerificationInterruption.DISMISS -> {
-                    clickHubControl("[data-testid='rownd-ui-email-verification-close']", timeoutMs = 20_000)
-                    waitUntil("verification sheet to close before response delivery") { !hasActiveBottomSheetActivity() }
+                    clickHubButton("[data-testid='rownd-ui-email-verification-close']", timeoutMs = 20_000) {
+                        !hasActiveBottomSheetActivity()
+                    }
                     val remainingHold = 12_000 - (SystemClock.elapsedRealtime() - heldAt)
                     if (remainingHold > 0) SystemClock.sleep(remainingHold)
                 }
@@ -576,25 +580,9 @@ class RealHubE2ETest {
     fun signedOutManageAccountHandsOffToNewWebViewAndCompletesNativeSignIn() {
         launchApp()
         instrumentation.runOnMainSync { Rownd.manageAccount() }
-        waitForText("Sign in or sign up")
-        val source = requireNotNull(activeHubWebView())
-
-        // Target the DOM rather than moving sheet coordinates. The handoff destroys this
-        // WebView, so observe the replacement below instead of awaiting a JS callback.
-        instrumentation.runOnMainSync {
-            source.evaluateJavascript(
-                """
-                    document.evaluate(
-                        "//button[normalize-space()='Sign in or sign up']",
-                        document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null
-                    ).singleNodeValue.click();
-                """.trimIndent(),
-                null,
-            )
+        clickHubButton("form.rph-account-fields-form button", text = "Sign in or sign up") { source ->
+            activeHubWebView()?.let { it !== source } == true
         }
-
-        waitUntil("replacement Hub WebView") { activeHubWebView()?.let { it !== source } == true }
-        assertNotSame(source, activeHubWebView())
         val email = uniqueEmail("manage-recovery")
         enterEmailChallenge(email)
         submitOtp(waitForCapture(email).getString("userInputCode"))
@@ -609,29 +597,40 @@ class RealHubE2ETest {
     fun nativeV2ResumeThroughRealHubWithoutAgeWait() {
         launchApp()
         val email = uniqueEmail("resume-diagnostic")
+        val destination = uniqueEmail("resume-destination")
         openEmailChallenge(email)
         submitOtp(waitForCapture(email).getString("userInputCode"))
         waitForSignedInApp()
-        val original = getHarness("/test/email-change-session?handle=${sessionHandle(requireNotNull(runBlocking { Rownd.getAccessToken() }))}")
-        openAccountEmail()
+        val originalHandle = requireNotNull(sessionHandle(runBlocking { Rownd.getAccessToken() }))
+        val original = getHarness("/test/email-change-session?handle=$originalHandle")
+        clickResource("e2e.action.manage-account")
         val envelope = JSONObject().put("version", 2).put("request_id", "diagnostic-request-123456")
             .put("expires_at", System.currentTimeMillis() + 60_000)
             .put("local_draft", JSONObject().put("owner_id", original.getString("userId")).put("tenant_id", "public")
-                .put("configuration", "").put("changes", JSONObject().put("email", uniqueEmail("resume-destination"))))
+                .put("configuration", "").put("changes", JSONObject().put("email", destination)))
         val message = JSONObject().put("type", "sign_in").put("payload", JSONObject().put("was_user_initiated", true).put("email_change", envelope))
-        val source = requireNotNull(activeHubWebView())
-        instrumentation.runOnMainSync {
-            source.evaluateJavascript("""
-                const message = $message;
-                message.payload.email_change.local_draft.configuration = JSON.stringify([${JSONObject.quote(BuildConfig.API_URL)}, '/auth', 'public', '', ${JSONObject.quote(BuildConfig.APP_KEY)}]);
-                window.rowndAndroidSDK.postMessage(JSON.stringify(message));
-            """.trimIndent(), null)
+        actOnWebElement("[data-testid='rownd-ui-profile-field-email']", """
+            const message = $message;
+            message.payload.email_change.local_draft.configuration = JSON.stringify([${JSONObject.quote(BuildConfig.API_URL)}, '/auth', 'public', '', ${JSONObject.quote(BuildConfig.APP_KEY)}]);
+            window.rowndAndroidSDK.postMessage(JSON.stringify(message));
+        """.trimIndent()) { source ->
+            !Rownd.state.value.auth.isAuthenticated && activeHubWebView()?.let { it !== source } == true
         }
-        waitUntil("S0 cleared") { !Rownd.state.value.auth.isAuthenticated }
-        waitForText("Please sign in again to confirm it’s you before changing your email address.")
+        waitForWebElement("[data-testid='rownd-ui-email-change-sign-in-explanation']")
         enterEmailChallenge(email)
-        submitOtp(waitForCapture(email).getString("userInputCode"))
-        waitForText("Verify your new email")
+        submitOtp(waitForCapture(email, passwordlessEmailCount = 2).getString("userInputCode"))
+        waitForWebElement("[data-testid='rownd-ui-profile-email-verification-pending']")
+        assertTrue(waitForCapture(destination).has("emailVerifyLink"))
+        waitUntil("native adoption of the reauthenticated session") {
+            Rownd.state.value.auth.isAuthenticated &&
+                runBlocking { SuperTokensSessionBridge.doesSessionExist(context) }
+        }
+        val resumedHandle = requireNotNull(sessionHandle(runBlocking { Rownd.getAccessToken() }))
+        assertFalse("reauthentication must create a new session", originalHandle == resumedHandle)
+        val resumed = getHarness("/test/email-change-session?handle=$resumedHandle")
+        assertEquals(original.getString("userId"), resumed.getString("userId"))
+        assertEquals(original.getString("tenantId"), resumed.getString("tenantId"))
+        assertProtectedRequestSucceeds()
     }
 
     @Test
@@ -680,12 +679,7 @@ class RealHubE2ETest {
         assertProtectedRequestSucceeds()
 
         clickResource("e2e.action.manage-account")
-        waitForText("Sign out")
-        onWebView()
-            .withElement(findElement(Locator.CSS_SELECTOR, "[data-testid='rownd-ui-profile-sign-out']"))
-            .perform(webClick())
-
-        waitUntil("Hub sign-out to clear native session") {
+        clickHubButton("[data-testid='rownd-ui-profile-sign-out']") {
             !Rownd.state.value.auth.isAuthenticated &&
                 !runBlocking { SuperTokensSessionBridge.doesSessionExist(context) }
         }
@@ -931,10 +925,13 @@ class RealHubE2ETest {
 
     private fun uniqueEmail(prefix: String) = "$prefix-${System.nanoTime()}@example.com"
 
-    private fun waitForCapture(email: String): JSONObject {
+    private fun waitForCapture(email: String, passwordlessEmailCount: Int? = null): JSONObject {
         lateinit var capture: JSONObject
         waitUntil("passwordless capture for $email") {
             runCatching {
+                if (passwordlessEmailCount != null &&
+                    harnessCounters().getInt("passwordlessEmail") < passwordlessEmailCount
+                ) return@runCatching false
                 capture = getHarness("/captures/latest?email=${Uri.encode(email)}")
                 true
             }.getOrDefault(false)
@@ -1030,43 +1027,88 @@ class RealHubE2ETest {
         waitForWebElement("[data-testid='rownd-ui-profile-field-email']", expectedValue = expectedValue)
     }
 
-    private fun clickHubControl(selector: String, timeoutMs: Long = 15_000) {
-        waitForWebElement(selector, timeoutMs)
-        evaluateInHub("document.querySelector(${JSONObject.quote(selector)}).click()")
+    private fun hubElement(selector: String, text: String? = null, expectedValue: String? = null): String {
+        val textMatch = text?.let { " && element.textContent.trim() === ${JSONObject.quote(it)}" }.orEmpty()
+        val valueMatch = expectedValue?.let { " && element.value === ${JSONObject.quote(it)}" }.orEmpty()
+        return """
+            Array.from(document.querySelectorAll(${JSONObject.quote(selector)})).find(element =>
+                !element.disabled && element.getClientRects().length > 0 &&
+                getComputedStyle(element).visibility === 'visible'$textMatch$valueMatch)
+        """.trimIndent()
     }
 
-    private fun evaluateInHub(script: String) {
-        val webView = requireNotNull(activeHubWebView())
-        instrumentation.runOnMainSync { webView.evaluateJavascript(script, null) }
+    private fun clickHubButton(
+        selector: String,
+        text: String? = null,
+        timeoutMs: Long = 15_000,
+        transition: ((RowndWebView) -> Boolean)? = null,
+    ) {
+        actOnWebElement(selector, "element.click();", text, timeoutMs, transition)
     }
 
-    private fun waitForWebElement(selector: String, timeoutMs: Long = 15_000, expectedValue: String? = null) {
-        // Off-screen Hub controls need not appear in UIAutomator's accessibility tree.
-        val ready = AtomicBoolean(false)
-        val pending = AtomicBoolean(false)
+    private fun actOnWebElement(
+        selector: String,
+        action: String,
+        text: String? = null,
+        timeoutMs: Long = 15_000,
+        transition: ((RowndWebView) -> Boolean)? = null,
+    ) {
         val script = """
             (() => {
-                const element = document.querySelector(${JSONObject.quote(selector)});
-                const expectedValue = ${expectedValue?.let(JSONObject::quote) ?: "null"};
-                return !!element && !element.disabled && element.getClientRects().length > 0 &&
-                    (expectedValue === null || element.value === expectedValue);
+                const element = ${hubElement(selector, text)};
+                if (!element) return false;
+                $action
+                return true;
             })()
         """.trimIndent()
-        waitUntil("Hub element '$selector'", timeoutMs) {
-            if (!ready.get() && pending.compareAndSet(false, true)) {
-                val webView = activeHubWebView()
-                if (webView == null) {
-                    pending.set(false)
-                } else {
-                    instrumentation.runOnMainSync {
-                        webView.evaluateJavascript(script) { result ->
-                            ready.set(result == "true")
-                            pending.set(false)
-                        }
+        val description = "act on Hub element '$selector'${text?.let { " with text '$it'" }.orEmpty()}"
+        probeHubElement(description, script, timeoutMs, isAction = true, transition = transition)
+    }
+
+    private fun waitForWebElement(
+        selector: String,
+        timeoutMs: Long = 15_000,
+        text: String? = null,
+        expectedValue: String? = null,
+    ) {
+        val script = "Boolean(${hubElement(selector, text, expectedValue)})"
+        val description = buildString {
+            append("Hub element '$selector'")
+            if (text != null) append(" with text '$text'")
+            if (expectedValue != null) append(" with value '$expectedValue'")
+        }
+        probeHubElement(description, script, timeoutMs)
+    }
+
+    private fun probeHubElement(
+        description: String,
+        script: String,
+        timeoutMs: Long,
+        isAction: Boolean = false,
+        transition: ((RowndWebView) -> Boolean)? = null,
+    ) {
+        data class Probe(val view: RowndWebView, @Volatile var result: String? = null)
+        var probe: Probe? = null
+        waitUntil(description, timeoutMs) {
+            val webView = activeHubWebView()
+            val current = probe
+            val result = current?.result
+            if (transition != null && current != null && result != "false") {
+                // A click that retires its WebView may lose its JS callback; require the intended effect.
+                return@waitUntil (result == "true" || (result == null && current.view !== webView)) &&
+                    transition(current.view)
+            }
+            if (result == "true" && (isAction || current?.view === webView)) return@waitUntil true
+            if (webView != null && (current?.view !== webView || result != null)) {
+                val next = Probe(webView)
+                probe = next
+                instrumentation.runOnMainSync {
+                    webView.evaluateJavascript(script) { result ->
+                        next.result = result
                     }
                 }
             }
-            ready.get()
+            false
         }
     }
 
