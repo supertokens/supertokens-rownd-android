@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -191,6 +192,9 @@ class RowndWebViewInstrumentedTest {
             // Inline fixture JS can beat onPageStarted on fast providers. Control the readiness
             // order here; loadDocument tests independently exercise the real message bridge.
             webView.webViewClient = object : WebViewClient() {
+                override fun onRenderProcessGone(webView: WebView, detail: RenderProcessGoneDetail) =
+                    (webView as RowndWebView).rowndWebViewClient.onRenderProcessGone(webView, detail)
+
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     webView.rowndWebViewClient.onPageStarted(view, url, favicon)
                 }

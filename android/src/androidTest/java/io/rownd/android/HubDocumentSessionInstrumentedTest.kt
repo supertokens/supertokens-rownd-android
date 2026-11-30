@@ -1,6 +1,7 @@
 package io.rownd.android
 
 import android.graphics.Bitmap
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -166,6 +167,9 @@ class HubDocumentSessionInstrumentedTest {
                 this.targetPage = targetPage
                 dismiss = {}
                 webViewClient = object : WebViewClient() {
+                    override fun onRenderProcessGone(webView: WebView, detail: RenderProcessGoneDetail) =
+                        (webView as RowndWebView).rowndWebViewClient.onRenderProcessGone(webView, detail)
+
                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
                         WebResourceResponse("text/html", "UTF-8", "<html></html>".byteInputStream())
 

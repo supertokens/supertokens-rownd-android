@@ -12,7 +12,9 @@ import android.util.AttributeSet
 import android.util.Log
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.WebResourceRequest
@@ -329,6 +331,16 @@ class RowndWebView(context: Context, attrs: AttributeSet?) : WebView(context, at
         }
         handler.invoke()
         return true
+    }
+
+    // A WebView whose renderer is gone cannot be reused, so the host closes the sheet and retires it.
+    internal fun retireAfterRenderProcessGone() {
+        if (isDestroyed) return
+        cancelTargetPageLoad()
+        dismissHandler?.invoke()
+        if (isDestroyed) return
+        (parent as? ViewGroup)?.removeView(this)
+        destroy()
     }
 
     private fun dispatchPendingDismissal() {
@@ -706,6 +718,18 @@ class RowndWebViewClient(private val webView: RowndWebView, private val context:
         HubPageSelector.ManageAccount,
         HubPageSelector.ConnectAuthenticator -> true
         else -> false
+    }
+
+    // Returning false would let the system kill the host app along with the renderer.
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        Log.w("Rownd.hub", "Hub renderer ${if (detail.didCrash()) "crashed" else "was killed"}; closing the Hub")
+        showingLoadError = true
+        loadTimeoutJob?.cancel()
+        loadTimeoutJob = null
+        authenticatedTargetReadyJob?.cancel()
+        authenticatedTargetReadyJob = null
+        webView.retireAfterRenderProcessGone()
+        return true
     }
 
     override fun onReceivedError(

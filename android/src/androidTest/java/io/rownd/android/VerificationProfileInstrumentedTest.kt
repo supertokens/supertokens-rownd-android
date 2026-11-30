@@ -3,6 +3,7 @@ package io.rownd.android
 import android.app.Application
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -254,6 +255,9 @@ class VerificationProfileInstrumentedTest {
                     rowndClient = rownd
                     targetPage = HubPageSelector.DeepLink
                     webViewClient = object : WebViewClient() {
+                        override fun onRenderProcessGone(webView: WebView, detail: RenderProcessGoneDetail) =
+                            (webView as RowndWebView).rowndWebViewClient.onRenderProcessGone(webView, detail)
+
                         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) = WebResourceResponse(
                             "text/html", "UTF-8", """<script>window.addEventListener('rownd:native-email-verification', e => window.verificationResult = e.detail);</script>""".byteInputStream())
                         override fun onPageFinished(view: WebView, url: String) { loaded.countDown() }
