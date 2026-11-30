@@ -36,7 +36,7 @@ for (const brokenPipe of [true, false]) test(brokenPipe ? "recovers from a broke
     executable(path.join(tools, "apksigner"), "echo 'V3.0 Signer: certificate SHA-256 digest: 6faf3c4140407473400934d117815a21af1cfefc5c0bee61c858bc3d72ba6fe5'");
     executable(path.join(tools, "aapt"), 'echo "package: name=\x27com.google.android.webview\x27"');
     executable(path.join(work, "curl"), 'while [ "$1" != "-o" ]; do shift; done; printf fixture > "$2"');
-    executable(path.join(work, "shasum"), "exit 0");
+    executable(path.join(work, "shasum"), "cat >/dev/null; exit 0");
     executable(path.join(work, "adb"), `printf "%s\\n" "$*" >> "$ADB_LOG"\ncase "$*" in *ro.build.version.sdk*) echo 29;; *ro.product.cpu.abilist*) echo x86;; "install -r "*) echo "${brokenPipe ? "cmd: Failure calling service package: Broken pipe (32)" : "INSTALL_FAILED_UPDATE_INCOMPATIBLE"}" >&2; exit 1;; esac`);
     const log = path.join(work, "adb.log");
     const result = spawnSync("/bin/bash", [path.resolve("test-server/provision-ci-webview.sh")], {
@@ -73,7 +73,7 @@ for (const { signerPrefix, digest, accepted } of [
       executable(path.join(tools, "apksigner"), `echo '${signerPrefix} certificate SHA-256 digest: ${digest}'`);
       executable(path.join(tools, "aapt"), 'echo "package: name=\x27com.google.android.webview\x27"');
       executable(path.join(work, "curl"), 'while [ "$1" != "-o" ]; do shift; done; printf fixture > "$2"');
-      executable(path.join(work, "shasum"), "exit 0");
+      executable(path.join(work, "shasum"), "cat >/dev/null; exit 0");
       executable(path.join(work, "adb"), 'printf "%s\\n" "$*" >> "$ADB_LOG"\ncase "$*" in *ro.build.version.sdk*) echo 29;; *ro.product.cpu.abilist*) echo x86;; esac');
       const log = path.join(work, "adb.log");
       const result = spawnSync("/bin/bash", [path.resolve("test-server/provision-ci-webview.sh")], {
