@@ -1,5 +1,22 @@
 
 
+## [0.1.21](https://github.com/supertokens/supertokens-rownd-android/compare/v0.1.20...v0.1.21) (2026-11-30)
+
+
+### Bug Fixes
+
+* adopt a replacement session left by a failed email verification ([a0cb0ab](https://github.com/supertokens/supertokens-rownd-android/commit/a0cb0abbb0cf5d09c355a063af70983e88e30b1d))
+* apply the native email verification timeout to the response wait ([f23f0fe](https://github.com/supertokens/supertokens-rownd-android/commit/f23f0fea900e31ad4dc5305f54e0756ebc5ef0f8))
+* bind native email verification to the initiating Android session ([748f27c](https://github.com/supertokens/supertokens-rownd-android/commit/748f27c957ba50a1da5a687274a76e8ea85b02d4))
+* close the Hub instead of crashing the host app when the WebView renderer dies ([2dc6dba](https://github.com/supertokens/supertokens-rownd-android/commit/2dc6dba8a5576d9f41d5f2094bb8f3c0629422c3))
+* discard and revoke a verification session nobody will adopt ([67f20dd](https://github.com/supertokens/supertokens-rownd-android/commit/67f20ddb6e6159fca7a6679c881e7caaeadc9cc8))
+* discard idle sockets for native email verification ([b3e56b5](https://github.com/supertokens/supertokens-rownd-android/commit/b3e56b5039be4d5c7470baaf0c6dc6361ebf183e))
+* finish native email verification after the Hub page closes ([f03a83c](https://github.com/supertokens/supertokens-rownd-android/commit/f03a83ca930e580a826ed97cb7e168b2380d45bd))
+* harden native email verification refresh probe and front-token validation ([3f53749](https://github.com/supertokens/supertokens-rownd-android/commit/3f53749168f8b4ee07e2a68cc0e8be3ec094df0a))
+* keep the verification session when the store is not yet reconciled ([c876466](https://github.com/supertokens/supertokens-rownd-android/commit/c87646690729178c273a45e3935c8abd80fbc406))
+* prevent native verification POST replays and close its transport ([32532d6](https://github.com/supertokens/supertokens-rownd-android/commit/32532d6eb79090017f130dbd67a3b760fb7de0b0))
+* reject unrelated sessions returned by Android verification ([12a5fec](https://github.com/supertokens/supertokens-rownd-android/commit/12a5fec8d58e4dfdd6cf748962825a0282ee237a))
+
 ## [0.1.20](https://github.com/supertokens/supertokens-rownd-android/compare/v0.1.19...v0.1.20) (2026-11-30)
 
 ## [0.1.19](https://github.com/supertokens/supertokens-rownd-android/compare/v0.1.18...v0.1.19) (2026-11-05)
