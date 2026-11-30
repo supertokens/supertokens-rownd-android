@@ -33,8 +33,10 @@ import io.rownd.android.views.RowndBottomSheetActivity
 import io.rownd.android.views.RowndWebView
 import io.rownd.android.views.RowndWebViewModel
 import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -118,13 +120,39 @@ class RealHubE2ETest {
     }
 
     @Test
+    fun verificationAdoptsSessionAfterSlowResponseAndSheetDismissal() {
+        assumeVerificationInterruptionQualification()
+        qualifyDraftEmailChange(secureAged = false, interruption = VerificationInterruption.DISMISS)
+    }
+
+    @Test
+    fun signOutDuringVerificationRevokesTheUnadoptedCoreSession() {
+        assumeVerificationInterruptionQualification()
+        qualifyDraftEmailChange(secureAged = false, interruption = VerificationInterruption.SIGN_OUT)
+    }
+
+    @Test
+    fun differentUserSignInDuringVerificationKeepsNewLoginAndRevokesReplacement() {
+        qualifyDraftEmailChange(secureAged = false, interruption = VerificationInterruption.OTHER_USER)
+    }
+
+    private fun assumeVerificationInterruptionQualification() {
+        assumeTrue("Interruption qualification requires a Hub with the Pylon 3947 flow",
+            InstrumentationRegistry.getArguments().getString("qualifyVerificationInterruptions") == "true")
+    }
+
+    private enum class VerificationInterruption { DISMISS, SIGN_OUT, OTHER_USER }
+
+    @Test
     fun secureAgedEmailChangeUsesExistingAccountSignInThenVerifies() {
         assertEquals("Secure qualification requires the newly frozen numeric-policy harness", 600,
             getHarness("/config").getInt("emailChangeSessionMaxAgeSeconds"))
         qualifyDraftEmailChange(secureAged = true)
     }
 
-    private fun qualifyDraftEmailChange(secureAged: Boolean) {
+    private fun qualifyDraftEmailChange(secureAged: Boolean, interruption: VerificationInterruption? = null) {
+        assertTrue("Run with ANDROID_REAL_EMAIL_CHANGES=1 to expose the editable email schema",
+            getHarness("/config").getBoolean("realEmailChanges"))
         if (InstrumentationRegistry.getArguments().getString("expectedHubUrl") != null) {
             assertEquals(harnessUrl, BuildConfig.API_URL)
             assertEquals(InstrumentationRegistry.getArguments().getString("expectedHubUrl"), BuildConfig.HUB_URL)
@@ -210,6 +238,10 @@ class RealHubE2ETest {
             .putString("originalHandle", verificationSessionHandle).putString("owner", original.getString("userId"))
             .putInt("checkpointPid", android.os.Process.myPid()).commit()
         if (InstrumentationRegistry.getArguments().getString("prepareDraftOnly") == "true") return
+        if (interruption != null) {
+            verifyWithHeldResponse(callback, original.getString("userId"), verificationSessionHandle, destination, interruption)
+            return
+        }
         dispatchVerificationThroughChrome(callback)
         try {
             waitForWebElement("[data-testid='rownd-ui-email-verification-success']")
@@ -239,11 +271,149 @@ class RealHubE2ETest {
         clickHubButton("[data-testid='rownd-ui-email-verification-close']") {
             !hasActiveBottomSheetActivity()
         }
-        scenario?.close()
-        scenario = ActivityScenario.launch(MainActivity::class.java)
-        waitForResource("e2e.action.manage-account")
+        val beforeReopen = getHarness("/test/http-statuses").getJSONArray("requests").length()
+        openAccountEmail(expectedValue = destination)
         assertEquals(replacementHandle, sessionHandle(runBlocking { Rownd.getAccessToken() }))
+        assertProtectedRequestSucceeds()
         assertEquals(destination, getBackendUserData().getString("email"))
+        fun profileReads() =
+            getHarness("/test/http-statuses").getJSONArray("requests").let { requests ->
+                (beforeReopen until requests.length()).map(requests::getJSONObject)
+                    .filter { it.getString("method") == "GET" && it.getString("path") == "/auth/plugin/rownd/user" }
+            }
+        waitUntil("reopened Hub to read the profile successfully") {
+            profileReads().any { it.getBoolean("originPresent") && it.getInt("status") == 200 }
+        }
+        assertTrue("Reopening the profile must not produce any profile 401s", profileReads().none { it.getInt("status") == 401 })
+    }
+
+    private fun verifyWithHeldResponse(
+        callback: Uri,
+        ownerId: String,
+        originalHandle: String,
+        destination: String,
+        interruption: VerificationInterruption,
+    ) {
+        lateinit var competingHandle: String
+        lateinit var competingOwner: String
+        val competingEmail = uniqueEmail("draft-other")
+        postHarness("/test/response-gate", """{"method":"POST","path":"/auth/user/email/verify"}""")
+        val issuedHandle = try {
+            // The fresh-flow test already covers Chrome handoff. Deliver the same link directly
+            // so browser prompts cannot interfere with the fault-injection timing.
+            dispatchActionView(callback)
+            waitUntil("Core issued a replacement before delivering the verification response") {
+                getHarness("/test/response-gate").getBoolean("reached")
+            }
+            val handle = coreSessionHandles(ownerId).single()
+            assertFalse("Core must have already replaced the initiating session", handle == originalHandle)
+            assertEquals(ownerId, getHarness("/test/email-change-session?handle=$handle").getString("userId"))
+            val heldAt = SystemClock.elapsedRealtime()
+            when (interruption) {
+                VerificationInterruption.DISMISS -> {
+                    clickHubButton("[data-testid='rownd-ui-email-verification-close']", timeoutMs = 20_000) {
+                        !hasActiveBottomSheetActivity()
+                    }
+                    val remainingHold = 12_000 - (SystemClock.elapsedRealtime() - heldAt)
+                    if (remainingHold > 0) SystemClock.sleep(remainingHold)
+                }
+                VerificationInterruption.SIGN_OUT -> {
+                    instrumentation.runOnMainSync { Rownd.signOut() }
+                    waitUntil("local Rownd sign-out while verification response is held") {
+                        !Rownd.state.value.auth.isAuthenticated
+                    }
+                }
+                VerificationInterruption.OTHER_USER -> {
+                    competingHandle = signInAnotherUser(competingEmail)
+                    waitForCompletedConsumes(2)
+                    waitUntil("other user's native profile before verification response delivery") {
+                        Rownd.state.value.auth.isAuthenticated && Rownd.state.value.user.data["email"] == competingEmail
+                    }
+                    competingOwner = getHarness("/test/email-change-session?handle=$competingHandle").getString("userId")
+                    assertFalse("the competing login must belong to a different user", ownerId == competingOwner)
+                    assertEquals(competingHandle, sessionHandle(runBlocking { SuperTokensSessionBridge.getAccessToken(context) }))
+                    assertEquals(listOf(competingHandle), coreSessionHandles(competingOwner))
+                    assertProtectedRequestSucceeds()
+                    println("VERIFICATION_OTHER_USER signedInBeforeRelease=true authorizedBeforeRelease=true")
+                }
+            }
+            assertEquals(listOf(handle), coreSessionHandles(ownerId))
+            handle
+        } finally {
+            postHarness("/test/response-gate/release", "{}")
+        }
+
+        when (interruption) {
+            VerificationInterruption.DISMISS -> {
+                waitUntil("verified profile to hydrate after sheet dismissal", 30_000) {
+                    Rownd.state.value.auth.isAuthenticated && Rownd.state.value.user.data["email"] == destination
+                }
+                assertEquals(issuedHandle, sessionHandle(runBlocking { Rownd.getAccessToken() }))
+                assertProtectedRequestSucceeds()
+                assertEquals(destination, getBackendUserData().getString("email"))
+                println("DELAYED_VERIFICATION sheetClosedBeforeResponse=true holdMsAtLeast=12000 replacementAdopted=true")
+            }
+            VerificationInterruption.SIGN_OUT -> {
+                waitUntil("unadopted verification session to be revoked in Core", 30_000) {
+                    coreSessionHandles(ownerId).isEmpty()
+                }
+                assertFalse(Rownd.state.value.auth.isAuthenticated)
+                assertFalse(runBlocking { SuperTokensSessionBridge.doesSessionExist(context) })
+                assertEquals(null, runBlocking { Rownd.getAccessToken() })
+                println("VERIFICATION_SIGN_OUT replacementPresentInCoreBeforeRelease=true replacementRevoked=true locallySignedOut=true")
+            }
+            VerificationInterruption.OTHER_USER -> {
+                waitUntil("superseded verification session to be revoked in Core", 30_000) {
+                    coreSessionHandles(ownerId).isEmpty()
+                }
+                assertEquals("the other user's Core session survives", listOf(competingHandle), coreSessionHandles(competingOwner))
+                assertTrue(Rownd.state.value.auth.isAuthenticated)
+                assertEquals(competingEmail, Rownd.state.value.user.data["email"])
+                assertEquals(competingHandle, sessionHandle(runBlocking { SuperTokensSessionBridge.getAccessToken(context) }))
+                assertEquals(competingHandle, sessionHandle(runBlocking { Rownd.getAccessToken() }))
+                assertProtectedRequestSucceeds()
+                println("VERIFICATION_OTHER_USER replacementRevoked=true competingLoginPreserved=true")
+            }
+        }
+    }
+
+    private fun signInAnotherUser(email: String): String {
+        val client = OkHttpClient()
+        fun passwordlessRequest(path: String, body: JSONObject) = Request.Builder()
+            .url("$harnessUrl/auth/signinup/code$path")
+            .header("rid", "passwordless")
+            .header("st-auth-mode", "header")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        val challenge = client.newCall(passwordlessRequest("", JSONObject().put("email", email))).execute().use {
+            assertEquals(200, it.code)
+            JSONObject(requireNotNull(it.body).string()).also { result -> assertEquals("OK", result.getString("status")) }
+        }
+        val consume = JSONObject()
+            .put("preAuthSessionId", challenge.getString("preAuthSessionId"))
+            .put("deviceId", challenge.getString("deviceId"))
+            .put("userInputCode", waitForCapture(email).getString("userInputCode"))
+        val handle = client.newCall(passwordlessRequest("/consume", consume)).execute().use {
+            assertEquals(200, it.code)
+            assertEquals("OK", JSONObject(requireNotNull(it.body).string()).getString("status"))
+            val accessToken = requireNotNull(it.header("st-access-token"))
+            // Use the real OTP response headers and native bootstrap used by the Hub handoff.
+            // Opening another sign-in sheet with existing credentials can skip consuming the OTP.
+            SuperTokensSessionBridge.bootstrapSession(
+                context, accessToken, requireNotNull(it.header("st-refresh-token")),
+                frontToken = requireNotNull(it.header("front-token")), antiCSRF = it.header("anti-csrf"),
+                replaceExisting = true,
+            )
+            requireNotNull(sessionHandle(accessToken))
+        }
+        assertEquals(handle, sessionHandle(runBlocking { Rownd.getAccessToken() }))
+        assertEquals(email, runBlocking { Rownd.user.refresh().await() }?.data?.get("email"))
+        return handle
+    }
+
+    private fun coreSessionHandles(ownerId: String): List<String> {
+        val handles = getHarness("/test/email-change-session-handles?userId=${Uri.encode(ownerId)}").getJSONArray("handles")
+        return List(handles.length(), handles::getString)
     }
 
     @Test
@@ -311,7 +481,7 @@ class RealHubE2ETest {
             .put("serverSessionStatus", 200).put("serverProfileStatus", 200))
         waitForResource("e2e.status.email")
         waitForText(destination)
-        clickResource("e2e.action.manage-account")
+        openAccountEmail()
         val observation = java.util.concurrent.atomic.AtomicReference<JSONObject>()
         val history = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
         val pending = AtomicBoolean(false)
@@ -851,27 +1021,36 @@ class RealHubE2ETest {
         }
     }
 
-    private fun hubElement(selector: String, text: String?): String {
+    private fun openAccountEmail(expectedValue: String? = null) {
+        clickResource("e2e.action.manage-account")
+        // Verification fields are on Account information, the initial mobile profile tab.
+        waitForWebElement("[data-testid='rownd-ui-profile-field-email']", expectedValue = expectedValue)
+    }
+
+    private fun hubElement(selector: String, text: String? = null, expectedValue: String? = null): String {
         val textMatch = text?.let { " && element.textContent.trim() === ${JSONObject.quote(it)}" }.orEmpty()
+        val valueMatch = expectedValue?.let { " && element.value === ${JSONObject.quote(it)}" }.orEmpty()
         return """
             Array.from(document.querySelectorAll(${JSONObject.quote(selector)})).find(element =>
                 !element.disabled && element.getClientRects().length > 0 &&
-                getComputedStyle(element).visibility === 'visible'$textMatch)
+                getComputedStyle(element).visibility === 'visible'$textMatch$valueMatch)
         """.trimIndent()
     }
 
     private fun clickHubButton(
         selector: String,
         text: String? = null,
+        timeoutMs: Long = 15_000,
         transition: ((RowndWebView) -> Boolean)? = null,
     ) {
-        actOnWebElement(selector, "element.click();", text, transition)
+        actOnWebElement(selector, "element.click();", text, timeoutMs, transition)
     }
 
     private fun actOnWebElement(
         selector: String,
         action: String,
         text: String? = null,
+        timeoutMs: Long = 15_000,
         transition: ((RowndWebView) -> Boolean)? = null,
     ) {
         val script = """
@@ -883,12 +1062,21 @@ class RealHubE2ETest {
             })()
         """.trimIndent()
         val description = "act on Hub element '$selector'${text?.let { " with text '$it'" }.orEmpty()}"
-        probeHubElement(description, script, 15_000, isAction = true, transition = transition)
+        probeHubElement(description, script, timeoutMs, isAction = true, transition = transition)
     }
 
-    private fun waitForWebElement(selector: String, timeoutMs: Long = 15_000, text: String? = null) {
-        val script = "Boolean(${hubElement(selector, text)})"
-        val description = text?.let { "Hub element '$selector' with text '$it'" } ?: "Hub element '$selector'"
+    private fun waitForWebElement(
+        selector: String,
+        timeoutMs: Long = 15_000,
+        text: String? = null,
+        expectedValue: String? = null,
+    ) {
+        val script = "Boolean(${hubElement(selector, text, expectedValue)})"
+        val description = buildString {
+            append("Hub element '$selector'")
+            if (text != null) append(" with text '$text'")
+            if (expectedValue != null) append(" with value '$expectedValue'")
+        }
         probeHubElement(description, script, timeoutMs)
     }
 
