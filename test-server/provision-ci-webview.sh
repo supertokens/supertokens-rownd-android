@@ -50,6 +50,25 @@ if ! "$tools_dir/aapt" dump badging "$apk" | grep -F "package: name='$package'" 
   echo "WebView APK package verification failed" >&2
   exit 1
 fi
+# The emulator can report boot completion while system_server is still restarting, so wait for the services we use.
+wait_for_services() {
+  local deadline=$((SECONDS + ${WEBVIEW_PROVISION_SERVICE_TIMEOUT_SECONDS:-120})) service ready
+  adb wait-for-device
+  while true; do
+    ready=1
+    [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] || ready=0
+    for service in package activity webviewupdate; do
+      [[ $(adb shell service check "$service" 2>/dev/null) == *": found"* ]] || ready=0
+    done
+    [ "$ready" = 1 ] && return 0
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "Device services (package, activity, webviewupdate) were not ready within ${WEBVIEW_PROVISION_SERVICE_TIMEOUT_SECONDS:-120}s" >&2
+      return 1
+    fi
+    sleep 2
+  done
+}
+wait_for_services
 if install_output=$(adb install -r "$apk" 2>&1); then
   printf '%s\n' "$install_output"
 else
@@ -57,7 +76,7 @@ else
   case "$install_output" in
     *"Failure calling service package: Broken pipe"*)
       echo "Streamed install lost the package service; retrying once without streaming" >&2
-      adb wait-for-device
+      wait_for_services
       adb install --no-streaming -r "$apk"
       ;;
     *) exit 1 ;;
