@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -24,6 +24,8 @@ for (const [preflight, integration] of [[0, 0], [1, 0], [0, 1]]) {
         cwd: work, env: { ...process.env, PATH: `${work}:${process.env.PATH}` }, encoding: "utf8",
       });
       assert.equal(result.status, preflight || integration, result.stderr);
+      const crashLog = path.join(work, "android/build/outputs/androidTest-results/crash-logcat.txt");
+      assert.equal(existsSync(crashLog), Boolean(preflight || integration));
     } finally {
       rmSync(work, { recursive: true, force: true });
     }

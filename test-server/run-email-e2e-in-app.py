@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from email_e2e_diagnostics import checkpoint_markers
+from email_e2e_diagnostics import checkpoint_markers, crash_summary, instrumentation_result
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--device', required=True)
@@ -47,6 +47,10 @@ for port in (os.environ.get('ANDROID_HARNESS_PORT', '3148'), os.environ.get('AND
 def instrument(method, preserve=False, previous_pid=None):
     print(f'{method}: START', flush=True)
     try:
+        command('logcat', '-b', 'crash', '-c')
+    except (subprocess.SubprocessError, OSError):
+        pass
+    try:
         result = command('shell', 'am', 'instrument', '-w', '-r', '-e', 'class',
                          f'{test_class}#{method}', '-e', 'harnessUrl', android_url,
                          '-e', 'preserveDraft', str(preserve).lower(), '-e', 'minimumSessionAgeSeconds', '0',
@@ -75,6 +79,12 @@ def instrument(method, preserve=False, previous_pid=None):
                 return 'unavailable'
         counters = optional_json('/counters')
         statuses = optional_json('/test/http-statuses')
+        print(f'Instrumentation result: {json.dumps(instrumentation_result(result))}', flush=True)
+        try:
+            crashes = crash_summary(command('logcat', '-d', '-b', 'crash', '-v', 'threadtime'))
+        except (subprocess.SubprocessError, OSError) as error:
+            crashes = [f'unavailable ({type(error).__name__})']
+        print('Crash buffer (messages withheld):', *(crashes or ['empty']), sep='\n  ', flush=True)
         raise RuntimeError(f'{method} failed; Rownd stack locations: {locations[:5]}; safe UI markers: {diagnostics}; DOM: {dom_diagnostics}; counters: {counters}; HTTP: {statuses}; other output withheld')
     if previous_pid is not None:
         assert current_pid != previous_pid, 'process did not change before UI checkpoint'
