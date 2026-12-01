@@ -158,6 +158,8 @@ Add two intent filters: one for the custom scheme fallback and one for the verif
 
 The custom scheme handles fallback links such as `rowndsupertokens://account/login?...`. The HTTPS filter handles verified App Links for your custom Hub subdomain, such as `https://your-hub-subdomain.rownd-hub.supertokens.com/account/login?...`.
 
+The SDK tells the Hub it supports compact magic links (sent when the backend plugin enables `compactMagicLinks`). Compact links leave out your app key and API domain, so when the SDK opens one in the Hub it adds them back from its own configuration. No app changes are needed.
+
 For verified App Links, the Hub domain's `assetlinks.json` must include your Android package name and signing certificate fingerprint. If you change the package name or signing key, update the asset links entry before relying on automatic app handoff.
 
 Warm-start links are handled automatically when your activity extends `ComponentActivity`, including `FragmentActivity` and `AppCompatActivity`. A plain framework `Activity` must forward new intents:

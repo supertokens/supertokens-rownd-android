@@ -18,9 +18,12 @@ import io.ktor.client.request.post
 import io.rownd.android.Rownd
 import io.rownd.android.RowndSignInType
 import io.rownd.android.RowndSignInUserType
+import io.rownd.android.models.EmailChangeDescriptor
+import io.rownd.android.models.RowndConfig
 import io.rownd.android.models.domain.AuthState
 import io.rownd.android.models.repos.UserRepo
 import io.rownd.android.util.AuthenticatedApiClient
+import io.rownd.android.util.EmailChangeContinuation
 import io.rownd.android.util.KtorApiClient
 import io.rownd.android.util.RowndContext
 import io.rownd.android.util.RowndEvent
@@ -30,7 +33,15 @@ import io.rownd.android.util.signInCompletedEventData
 import io.rownd.android.views.HubPageSelector
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.util.Base64
 import javax.inject.Inject
 
 @Serializable
@@ -67,7 +78,7 @@ class SignInLinkApi @Inject constructor() {
     lateinit var apiClient: KtorApiClient
 
     @Inject
-    lateinit var config: io.rownd.android.models.RowndConfig
+    lateinit var config: RowndConfig
 
     suspend fun createSignInLink() : SignInLink {
         return authenticatedApiClient.client.post("me/auth/magic").body()
@@ -169,19 +180,33 @@ class SignInLinkApi @Inject constructor() {
     }
 
     private fun openDeepLink(uri: Uri?): Boolean {
-        val hubUrl = toHubUrl(uri) ?: return false
+        val route = routeDeepLink(uri, Rownd.emailChangeContinuation) ?: return false
         Log.d("Rownd.SignInLink", "Opening deep link in hub: ${uri?.path}")
-        config.pendingHubDeepLinkUrl = hubUrl
-        val continuation = Rownd.emailChangeContinuation.claimCallback(hubUrl)
-        Rownd.displayHub(HubPageSelector.DeepLink, emailChangeRequestId = continuation?.requestId)
+        Rownd.displayHub(HubPageSelector.DeepLink, emailChangeRequestId = route.emailChange?.requestId)
         return true
     }
 
+    internal data class DeepLinkRoute(val hubUrl: String, val emailChange: EmailChangeDescriptor?)
+
+    /** The Hub loads and the email-change continuation claims the same, final URL. */
+    internal fun routeDeepLink(uri: Uri?, emailChangeContinuation: EmailChangeContinuation): DeepLinkRoute? {
+        val hubUrl = toHubUrl(uri) ?: return null
+        config.pendingHubDeepLinkUrl = hubUrl
+        return DeepLinkRoute(hubUrl, emailChangeContinuation.claimCallback(hubUrl))
+    }
+
     private fun toHubUrl(uri: Uri?): String? {
-        return toHubUrl(
+        val hubUrl = toHubUrl(
             rawUrl = uri?.toString(),
             deepLinkScheme = config.deepLinkScheme,
             hubBaseUrl = config.baseUrl,
+        ) ?: return null
+        val apiInfo = config.effectiveHubApiInfo()
+        return withCompactLinkConfig(
+            hubUrl = hubUrl,
+            appKey = config.appKey,
+            apiDomain = apiInfo?.apiDomain,
+            apiBasePath = apiInfo?.apiBasePath,
         )
     }
 
@@ -246,6 +271,52 @@ class SignInLinkApi @Inject constructor() {
             val fragment = uri.rawFragment?.let { "#$it" } ?: ""
             return "${baseUri.scheme}://${baseUri.rawAuthority}$hubPath$query$fragment"
         }
+
+        /**
+         * Compact magic links omit the app's config, which the Hub can only resolve for app-specific hosts.
+         * Links rebuilt on [hubUrl] get it back as one `config` param, so they also work on the shared Hub host.
+         * Full-length links and every other page stay byte-for-byte unchanged.
+         */
+        fun withCompactLinkConfig(
+            hubUrl: String,
+            appKey: String?,
+            apiDomain: String?,
+            apiBasePath: String?,
+        ): String {
+            if (appKey.isNullOrBlank() || apiDomain.isNullOrBlank() || apiBasePath == null) return hubUrl
+
+            val uri = parseUri(hubUrl) ?: return hubUrl
+            if (uri.rawPath != COMPACT_LINK_PATH) return hubUrl
+
+            val queryNames = uri.rawQuery?.split('&')?.map { decodeQueryComponent(it.substringBefore('=')) }.orEmpty()
+            if (COMPACT_LINK_MARKER !in queryNames || queryNames.any { it in configQueryParams }) return hubUrl
+
+            val config = buildJsonObject {
+                put("appKey", appKey)
+                putJsonObject("supertokens") {
+                    putJsonObject("appInfo") {
+                        put("apiDomain", apiDomain)
+                        put("apiBasePath", apiBasePath)
+                    }
+                }
+                put("displayContext", "mobile_app")
+                putJsonArray("linkCapabilities") {
+                    RowndConfig.SUPPORTED_LINK_CAPABILITIES.forEach { add(it) }
+                }
+            }
+            val encodedConfig = Base64.getEncoder().encodeToString(config.toString().toByteArray(Charsets.UTF_8))
+            val configParam = "config=${URLEncoder.encode(encodedConfig, Charsets.UTF_8.name())}"
+
+            val fragmentStart = hubUrl.indexOf('#').takeIf { it >= 0 } ?: hubUrl.length
+            return "${hubUrl.substring(0, fragmentStart)}&$configParam${hubUrl.substring(fragmentStart)}"
+        }
+
+        private const val COMPACT_LINK_PATH = "/account/login"
+        private const val COMPACT_LINK_MARKER = "preAuthSessionId"
+        private val configQueryParams = setOf("appKey", "apiDomain", "config")
+
+        private fun decodeQueryComponent(value: String): String =
+            runCatching { URLDecoder.decode(value, Charsets.UTF_8.name()) }.getOrDefault(value)
 
         private fun isConfiguredSchemeDeepLink(uri: URI, deepLinkScheme: String): Boolean {
             return uri.scheme == deepLinkScheme
