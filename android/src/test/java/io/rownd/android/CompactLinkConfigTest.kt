@@ -1,6 +1,8 @@
 package io.rownd.android
 
 import io.rownd.android.models.network.SignInLinkApi
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -91,11 +93,34 @@ class CompactLinkConfigTest {
     }
 
     @Test
-    fun `compact link stays unchanged when the SDK has no app key or API domain`() {
-        assertEquals(compactLink, inject(compactLink, appKey = null))
-        assertEquals(compactLink, inject(compactLink, appKey = ""))
-        assertEquals(compactLink, inject(compactLink, apiDomain = null))
-        assertEquals(compactLink, inject(compactLink, apiDomain = ""))
+    fun `compact link gets config without an app key when the SDK has no app key`() {
+        val expected = Json.parseToJsonElement(expectedConfigJson("app-key")).jsonObject - "appKey"
+        val config = Json.parseToJsonElement(decodeConfig(inject(compactLink, appKey = null))).jsonObject
+
+        assertEquals(expected, config)
+    }
+
+    @Test
+    fun `empty and whitespace app keys are omitted from injected config`() {
+        val expected = Json.parseToJsonElement(expectedConfigJson("app-key")).jsonObject - "appKey"
+        for (appKey in listOf("", " \t")) {
+            val config = Json.parseToJsonElement(decodeConfig(inject(compactLink, appKey = appKey))).jsonObject
+            assertEquals(expected, config)
+        }
+    }
+
+    @Test
+    fun `compact link stays unchanged when the SDK has no API domain`() {
+        for (apiDomain in listOf(null, "", " \t")) {
+            assertEquals(compactLink, inject(compactLink, apiDomain = apiDomain))
+        }
+    }
+
+    @Test
+    fun `compact link gets the default API base path when none is set`() {
+        for (apiBasePath in listOf(null, "", " \t")) {
+            assertEquals(expectedConfigJson("app-key"), decodeConfig(inject(compactLink, apiBasePath = apiBasePath)))
+        }
     }
 
     @Test

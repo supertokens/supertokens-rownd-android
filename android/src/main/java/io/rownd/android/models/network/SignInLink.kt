@@ -283,7 +283,7 @@ class SignInLinkApi @Inject constructor() {
             apiDomain: String?,
             apiBasePath: String?,
         ): String {
-            if (appKey.isNullOrBlank() || apiDomain.isNullOrBlank() || apiBasePath == null) return hubUrl
+            if (!RowndConfig.canInjectCompactLinkConfig(apiDomain)) return hubUrl
 
             val uri = parseUri(hubUrl) ?: return hubUrl
             if (uri.rawPath != COMPACT_LINK_PATH) return hubUrl
@@ -292,11 +292,13 @@ class SignInLinkApi @Inject constructor() {
             if (COMPACT_LINK_MARKER !in queryNames || queryNames.any { it in configQueryParams }) return hubUrl
 
             val config = buildJsonObject {
-                put("appKey", appKey)
+                if (!appKey.isNullOrBlank()) {
+                    put("appKey", appKey)
+                }
                 putJsonObject("supertokens") {
                     putJsonObject("appInfo") {
                         put("apiDomain", apiDomain)
-                        put("apiBasePath", apiBasePath)
+                        put("apiBasePath", apiBasePath?.takeIf { it.isNotBlank() } ?: RowndConfig.DEFAULT_API_BASE_PATH)
                     }
                 }
                 put("displayContext", "mobile_app")

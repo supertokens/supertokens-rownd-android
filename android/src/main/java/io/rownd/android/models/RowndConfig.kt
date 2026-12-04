@@ -30,7 +30,7 @@ data class RowndConfig(
     var appVariantId: String? = null,
     var baseUrl: String = "https://rownd-hub.supertokens.com",
     var apiUrl: String = "",
-    var apiBasePath: String = "/auth",
+    var apiBasePath: String = DEFAULT_API_BASE_PATH,
     var deepLinkScheme: String = "rowndsupertokens",
     var supertokens: SuperTokensConfig = SuperTokensConfig(),
     var postSignInRedirect: String? = "NATIVE_APP",
@@ -115,6 +115,8 @@ data class RowndConfig(
      */
     internal fun hubConfigJson(): String {
         val config = json.encodeToJsonElement(serializer(), this).jsonObject
+        if (effectiveHubApiInfo() == null) return config.toString()
+
         val linkCapabilities = JsonArray(SUPPORTED_LINK_CAPABILITIES.map(::JsonPrimitive))
         return json.encodeToString(JsonObject.serializer(), JsonObject(config + ("linkCapabilities" to linkCapabilities)))
     }
@@ -139,14 +141,18 @@ data class RowndConfig(
     internal data class HubApiInfo(val apiDomain: String, val apiBasePath: String)
 
     internal companion object {
+        const val DEFAULT_API_BASE_PATH = "/auth"
+
         /** Opts into compact magic links: the SDK adds the config they omit when it opens them in the Hub. */
         const val COMPACT_LINK_CAPABILITY = "compact"
         val SUPPORTED_LINK_CAPABILITIES = listOf(COMPACT_LINK_CAPABILITY)
 
+        fun canInjectCompactLinkConfig(apiDomain: String?): Boolean = !apiDomain.isNullOrBlank()
+
         fun buildHubScriptQueryParams(
             supertokens: SuperTokensConfig,
             fallbackApiDomain: String = "",
-            fallbackApiBasePath: String = "/auth",
+            fallbackApiBasePath: String = DEFAULT_API_BASE_PATH,
         ): List<Pair<String, String>> {
             val apiInfo = resolveHubApiInfo(supertokens, fallbackApiDomain, fallbackApiBasePath) ?: return emptyList()
             return listOf(
@@ -162,12 +168,10 @@ data class RowndConfig(
         ): HubApiInfo? {
             val appInfo = supertokens.appInfo
             val apiDomain = appInfo.apiDomain.ifBlank { fallbackApiDomain }
-            val apiBasePath = appInfo.apiBasePath?.ifBlank { fallbackApiBasePath } ?: fallbackApiBasePath
+            if (!canInjectCompactLinkConfig(apiDomain)) return null
 
-            if (apiDomain.isBlank()) {
-                return null
-            }
-
+            val apiBasePath = appInfo.apiBasePath?.takeIf { it.isNotBlank() }
+                ?: fallbackApiBasePath.ifBlank { DEFAULT_API_BASE_PATH }
             return HubApiInfo(apiDomain, apiBasePath)
         }
     }
