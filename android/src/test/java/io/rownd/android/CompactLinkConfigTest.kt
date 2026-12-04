@@ -66,6 +66,28 @@ class CompactLinkConfigTest {
     }
 
     @Test
+    fun `HTTPS and custom scheme short links rebuild to account login with config`() {
+        val query = "preAuthSessionId=pre%2Bauth&r=%2Fprofile%3Ftab%3Dsecurity%26x%2B1"
+        val fragment = "link%2dcode%2B1"
+        val hubBaseUrl = "https://rownd-hub.supertokens.com"
+        val deepLinkScheme = "rowndsupertokens"
+        val expectedUrl = "$hubBaseUrl/account/login?$query#$fragment"
+
+        for (origin in listOf("https://stardust.rownd-hub.supertokens.com/l", "$deepLinkScheme://l")) {
+            val rawUrl = "$origin?$query#$fragment"
+            assertTrue(SignInLinkApi.isSupportedDeepLink(rawUrl, deepLinkScheme, hubBaseUrl))
+            val rebuilt = requireNotNull(SignInLinkApi.toHubUrl(rawUrl, deepLinkScheme, hubBaseUrl))
+            assertEquals(expectedUrl, rebuilt)
+
+            val hubUrl = inject(rebuilt, appKey = null)
+            assertTrue(hubUrl.startsWith("$hubBaseUrl/account/login?$query&config="))
+            assertEquals(fragment, URI(hubUrl).rawFragment)
+            val expectedConfig = Json.parseToJsonElement(expectedConfigJson("app-key")).jsonObject - "appKey"
+            assertEquals(expectedConfig, Json.parseToJsonElement(decodeConfig(hubUrl)).jsonObject)
+        }
+    }
+
+    @Test
     fun `compact link without a fragment gets config appended`() {
         val hubUrl = inject("https://rownd-hub.supertokens.com/account/login?preAuthSessionId=abc")
 

@@ -224,7 +224,7 @@ class SignInLinkApi @Inject constructor() {
 
     internal companion object {
         private val allowedHubDeepLinkPaths = setOf(
-            "/account/login",
+            COMPACT_LINK_PATH,
             "/account/verify-email",
         )
 
@@ -252,7 +252,7 @@ class SignInLinkApi @Inject constructor() {
                 return null
             }
 
-            val hubPath = when {
+            val incomingPath = when {
                 isConfiguredSchemeDeepLink(uri, deepLinkScheme) -> {
                     val host = uri.host?.trim('/') ?: return null
                     val path = uri.rawPath?.trim('/')
@@ -262,6 +262,7 @@ class SignInLinkApi @Inject constructor() {
                 else -> return null
             }
 
+            val hubPath = if (incomingPath == "/l") COMPACT_LINK_PATH else incomingPath
             if (hubPath !in allowedHubDeepLinkPaths) {
                 return null
             }
