@@ -1,5 +1,18 @@
 
 
+# [0.2.0](https://github.com/supertokens/supertokens-rownd-android/compare/v0.1.21...v0.2.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* support keyless compact link configuration ([0e29900](https://github.com/supertokens/supertokens-rownd-android/commit/0e29900fd03e2191d7e99175e1a16ecad41817c1))
+
+
+### Features
+
+* route short Android sign-in links to the Hub ([cb56f3a](https://github.com/supertokens/supertokens-rownd-android/commit/cb56f3ac9d1a47945e633d005019597ab06fe3e5))
+* support compact magic links opened in the Hub ([60c2b38](https://github.com/supertokens/supertokens-rownd-android/commit/60c2b388286539fb7e5232dc69a327d816fcc199))
+
 ## [0.1.21](https://github.com/supertokens/supertokens-rownd-android/compare/v0.1.20...v0.1.21) (2026-11-30)
 
 
