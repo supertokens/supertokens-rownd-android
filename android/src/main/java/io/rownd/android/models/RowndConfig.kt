@@ -15,6 +15,10 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import javax.inject.Inject
 
 val json = Json { encodeDefaults = true }
@@ -26,7 +30,7 @@ data class RowndConfig(
     var appVariantId: String? = null,
     var baseUrl: String = "https://rownd-hub.supertokens.com",
     var apiUrl: String = "",
-    var apiBasePath: String = "/auth",
+    var apiBasePath: String = DEFAULT_API_BASE_PATH,
     var deepLinkScheme: String = "rowndsupertokens",
     var supertokens: SuperTokensConfig = SuperTokensConfig(),
     var postSignInRedirect: String? = "NATIVE_APP",
@@ -75,8 +79,7 @@ data class RowndConfig(
     internal suspend fun hubLoaderRequest(restoreSession: Boolean = true): HubLoaderRequest {
         consumePendingHubDeepLinkUrl()?.let { return HubLoaderRequest(it, null) }
 
-        val jsonConfig = json.encodeToString(serializer(), this)
-        val base64Config = Base64.encodeToString(jsonConfig.encodeToByteArray(), Base64.NO_WRAP)
+        val base64Config = Base64.encodeToString(hubConfigJson().encodeToByteArray(), Base64.NO_WRAP)
 
         val uriBuilder = "$baseUrl/mobile_app".toUri().buildUpon()
         uriBuilder.appendQueryParameter("config", base64Config)
@@ -106,6 +109,18 @@ data class RowndConfig(
         return url
     }
 
+    /**
+     * The `config` JSON the Hub's `/mobile_app` bootstrap reads. `linkCapabilities` lives only here,
+     * not on [RowndConfig] itself, so it can't be overridden by apps and other serializer uses stay unchanged.
+     */
+    internal fun hubConfigJson(): String {
+        val config = json.encodeToJsonElement(serializer(), this).jsonObject
+        if (effectiveHubApiInfo() == null) return config.toString()
+
+        val linkCapabilities = JsonArray(SUPPORTED_LINK_CAPABILITIES.map(::JsonPrimitive))
+        return json.encodeToString(JsonObject.serializer(), JsonObject(config + ("linkCapabilities" to linkCapabilities)))
+    }
+
     internal fun hubScriptQueryParams(): List<Pair<String, String>> {
         return buildHubScriptQueryParams(
             supertokens = supertokens,
@@ -114,24 +129,50 @@ data class RowndConfig(
         )
     }
 
+    /** The SuperTokens API the Hub is pointed at, or null when no API domain is configured. */
+    internal fun effectiveHubApiInfo(): HubApiInfo? {
+        return resolveHubApiInfo(
+            supertokens = supertokens,
+            fallbackApiDomain = apiUrl,
+            fallbackApiBasePath = apiBasePath
+        )
+    }
+
+    internal data class HubApiInfo(val apiDomain: String, val apiBasePath: String)
+
     internal companion object {
+        const val DEFAULT_API_BASE_PATH = "/auth"
+
+        /** Opts into compact magic links: the SDK adds the config they omit when it opens them in the Hub. */
+        const val COMPACT_LINK_CAPABILITY = "compact"
+        val SUPPORTED_LINK_CAPABILITIES = listOf(COMPACT_LINK_CAPABILITY)
+
+        fun canInjectCompactLinkConfig(apiDomain: String?): Boolean = !apiDomain.isNullOrBlank()
+
         fun buildHubScriptQueryParams(
             supertokens: SuperTokensConfig,
             fallbackApiDomain: String = "",
-            fallbackApiBasePath: String = "/auth",
+            fallbackApiBasePath: String = DEFAULT_API_BASE_PATH,
         ): List<Pair<String, String>> {
+            val apiInfo = resolveHubApiInfo(supertokens, fallbackApiDomain, fallbackApiBasePath) ?: return emptyList()
+            return listOf(
+                "apiDomain" to apiInfo.apiDomain,
+                "apiBasePath" to apiInfo.apiBasePath
+            )
+        }
+
+        private fun resolveHubApiInfo(
+            supertokens: SuperTokensConfig,
+            fallbackApiDomain: String,
+            fallbackApiBasePath: String,
+        ): HubApiInfo? {
             val appInfo = supertokens.appInfo
             val apiDomain = appInfo.apiDomain.ifBlank { fallbackApiDomain }
-            val apiBasePath = appInfo.apiBasePath?.ifBlank { fallbackApiBasePath } ?: fallbackApiBasePath
+            if (!canInjectCompactLinkConfig(apiDomain)) return null
 
-            if (apiDomain.isBlank()) {
-                return emptyList()
-            }
-
-            return listOf(
-                "apiDomain" to apiDomain,
-                "apiBasePath" to apiBasePath
-            )
+            val apiBasePath = appInfo.apiBasePath?.takeIf { it.isNotBlank() }
+                ?: fallbackApiBasePath.ifBlank { DEFAULT_API_BASE_PATH }
+            return HubApiInfo(apiDomain, apiBasePath)
         }
     }
 }
