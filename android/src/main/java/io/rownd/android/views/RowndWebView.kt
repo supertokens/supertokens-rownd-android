@@ -38,6 +38,7 @@ import io.rownd.android.RowndSignInOptionsBase
 import io.rownd.android.RowndSignInJsOptions
 import io.rownd.android.RowndSignInIntent
 import io.rownd.android.RowndSignInLoginStep
+import io.rownd.android.RowndSignInType
 import io.rownd.android.models.AuthChallengeInitiatedMessage
 import io.rownd.android.models.AuthenticationMessage
 import io.rownd.android.models.CanTouchBackgroundToDismissMessage
@@ -861,6 +862,7 @@ class RowndJavascriptInterface constructor(
     internal var startNativeGoogleSignIn: (TriggerSignInWithGooglePayload?) -> Unit = { payload ->
         parentWebView.rowndClient.signInWithGoogle.signIn(
             intent = payload?.intent, hint = payload?.hint, wasUserInitiated = true,
+            purpose = payload?.purpose,
         )
     }
 
@@ -1211,11 +1213,12 @@ class RowndJavascriptInterface constructor(
                         parentWebView.rowndClient.signInWithGoogle.signInForEmailChange(
                             isCurrent = { !disposed && parentWebView.emailChangeIsCurrent() },
                             completed = { parentWebView.nativeEmailChangeAuthenticated?.invoke() == true },
-                            failed = { message ->
+                            failed = { message, errorKind ->
                                 if (!disposed && parentWebView.emailChangeIsCurrent()) parentWebView.loadNewPage(
                                     HubPageSelector.SignIn, RowndSignInJsOptions(intent = RowndSignInIntent.SignIn,
                                         loginStep = if (message == null) RowndSignInLoginStep.Init else RowndSignInLoginStep.Error,
-                                        errorMessage = message).toJsonString(),
+                                        signInType = RowndSignInType.Google,
+                                        errorMessage = message, errorKind = errorKind).toJsonString(),
                                 )
                             },
                         )

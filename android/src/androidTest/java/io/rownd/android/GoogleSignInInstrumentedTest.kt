@@ -105,7 +105,7 @@ class GoogleSignInInstrumentedTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val (authRepo, _) = buildTestContext(stateRepoWithSuperTokensConfig())
 
-        runBlocking { authRepo.exchangeGoogleIdToken("test-id-token-${System.currentTimeMillis()}", intent = null, context = context) }
+        runBlocking { authRepo.exchangeGoogleIdToken("test-id-token-${System.currentTimeMillis()}", context = context) }
 
         val exists = runBlocking { SuperTokensSessionBridge.doesSessionExist(context) }
         assertTrue("SuperTokens session must exist after Google exchange", exists)
@@ -119,7 +119,7 @@ class GoogleSignInInstrumentedTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val (authRepo, stateRepo) = buildTestContext(stateRepoWithSuperTokensConfig())
 
-        runBlocking { authRepo.exchangeGoogleIdToken("test-id-token-${System.currentTimeMillis()}", intent = null, context = context) }
+        runBlocking { authRepo.exchangeGoogleIdToken("test-id-token-${System.currentTimeMillis()}", context = context) }
 
         val accessToken = stateRepo.state.value.auth.accessToken
         assertNotNull("AuthState.accessToken must be updated after Google exchange", accessToken)
@@ -130,7 +130,7 @@ class GoogleSignInInstrumentedTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val (authRepo, stateRepo) = buildTestContext(stateRepoWithSuperTokensConfig())
 
-        runBlocking { authRepo.exchangeGoogleIdToken("test-id-token-${System.currentTimeMillis()}", intent = null, context = context) }
+        runBlocking { authRepo.exchangeGoogleIdToken("test-id-token-${System.currentTimeMillis()}", context = context) }
 
         assertEquals("google", stateRepo.state.value.signIn.lastSignIn)
     }
@@ -140,7 +140,7 @@ class GoogleSignInInstrumentedTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val (authRepo, _) = buildTestContext(stateRepoWithSuperTokensConfig())
 
-        runBlocking { authRepo.exchangeGoogleIdToken("test-id-token-${System.currentTimeMillis()}", intent = null, context = context) }
+        runBlocking { authRepo.exchangeGoogleIdToken("test-id-token-${System.currentTimeMillis()}", context = context) }
 
         val counters = HarnessClient.getCounters()
         assertEquals("migrate counter must be 0 after Google sign-in", 0, counters.migrate)

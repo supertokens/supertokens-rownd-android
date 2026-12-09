@@ -886,17 +886,38 @@ class NativeSignInHandoffInstrumentedTest {
         onMain {
             source.rowndJavascriptInterface.startNativeGoogleSignIn = {
                 starts++
+                assertEquals("connect_account", it?.purpose)
                 source.rowndJavascriptInterface.postSecureMessage(SIGN_IN)
                 source.rowndJavascriptInterface.postSecureMessage(GOOGLE)
                 assertEquals(null, source.nativeSignInHandoff)
             }
-            source.rowndJavascriptInterface.postSecureMessage(GOOGLE)
+            source.rowndJavascriptInterface.postSecureMessage(
+                """{"type":"trigger_sign_in_with_google","payload":{"purpose":"connect_account"}}""",
+            )
             assertEquals(1, starts)
             assertTrue(source.isDestroyed)
             source.rowndJavascriptInterface.postSecureMessage(SIGN_IN)
         }
         awaitCondition { scenario!!.state == Lifecycle.State.DESTROYED }
         assertEquals(1, starts)
+    }
+
+    @Test
+    fun nativeGoogleErrorOptionsReachHubRequestSignIn() {
+        val source = currentWebView()!!
+        onMain {
+            source.loadNewPage(HubPageSelector.SignIn, RowndSignInJsOptions(
+                loginStep = RowndSignInLoginStep.Error,
+                signInType = RowndSignInType.Google,
+                errorMessage = "SIGN_IN_METHOD_DISCONNECTED",
+                errorKind = "disconnected-method",
+            ))
+        }
+        awaitCondition {
+            evaluate(source, "window.signInOptions?.error_kind") == "\"disconnected-method\""
+        }
+        assertEquals("\"error\"", evaluate(source, "window.signInOptions?.login_step"))
+        assertEquals("\"google\"", evaluate(source, "window.signInOptions?.method"))
     }
 
     @Test
@@ -979,7 +1000,10 @@ class NativeSignInHandoffInstrumentedTest {
         private const val GOOGLE = """{"type":"trigger_sign_in_with_google"}"""
         private const val DOCUMENT = """<html><head><script>
             window.capabilityAtDocumentStart = window.__rowndNativeSignInHandoff === true;
-            window.rownd = {requestSignIn: function() {}, user: {manageAccount: function() {}}};
+            window.rownd = {
+                requestSignIn: function(options) { window.signInOptions = options; },
+                user: {manageAccount: function() {}}
+            };
         </script></head><body>Manage Account</body></html>"""
     }
 }

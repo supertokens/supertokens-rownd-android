@@ -219,7 +219,7 @@ object SuperTokensSessionBridge {
         }
     }
 
-    private fun storedAccessToken(context: Context): String? =
+    internal fun storedAccessToken(context: Context): String? =
         sharedPrefs(context).getString(ACCESS_TOKEN_STORAGE_KEY, null)?.takeIf { it.isNotBlank() }
 
     internal data class SessionIdentity(val handle: String, val userId: String?, val tenantId: String?)
@@ -535,12 +535,13 @@ object SuperTokensSessionBridge {
         store: Store<GlobalState, StateAction>,
         isCurrent: () -> Boolean,
         commitsSignIn: Boolean,
+        acceptsAccessToken: (String) -> Boolean = { true },
     ): Boolean {
         val generation = currentSignOutGeneration()
         val accessToken = getAccessToken(context) ?: return false
         return synchronized(sessionCommitLock) {
             if (!isCurrent() || generation != currentSignOutGeneration() ||
-                storedAccessToken(context) != accessToken) return@synchronized false
+                storedAccessToken(context) != accessToken || !acceptsAccessToken(accessToken)) return@synchronized false
             if (commitsSignIn) signInGeneration++
             store.dispatch(StateAction.AdoptNativeSession(accessToken))
             true

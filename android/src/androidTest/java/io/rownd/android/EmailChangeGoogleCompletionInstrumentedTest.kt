@@ -47,6 +47,7 @@ class EmailChangeGoogleCompletionInstrumentedTest {
     private val token = JwtGenerator().generateTestJwt(sessionHandle = "google-SR")
     private lateinit var rownd: RowndClient
     private var body = ""
+    private var fdiVersion: String? = null
     private var current = true
     private var completed = false
     private var userType = "existing_user"
@@ -71,6 +72,7 @@ class EmailChangeGoogleCompletionInstrumentedTest {
                         HttpStatusCode.OK, headersOf("Content-Type", "application/json"))
                 }
                 body = request.body.toByteArray().decodeToString()
+                fdiVersion = request.headers["fdi-version"]
                 requested.complete(Unit)
                 release.await()
                 // Model the normal published interceptor's response adoption, not a continuation token RPC.
@@ -111,6 +113,7 @@ class EmailChangeGoogleCompletionInstrumentedTest {
         assertEquals("google", payload.getString("thirdPartyId"))
         assertEquals("sign_in", payload.getString("intent"))
         assertFalse(payload.getBoolean("shouldTryLinkingWithSessionUser"))
+        assertEquals("3.1", fdiVersion)
         release.complete(Unit)
         withTimeout(5_000) { signIn.await() }
         assertTrue(completed)
@@ -184,7 +187,8 @@ class EmailChangeGoogleCompletionInstrumentedTest {
                 return object : SharedPreferences by prefs {
                     override fun getString(key: String?, defaultValue: String?): String? {
                         val value = prefs.getString(key, defaultValue)
-                        if (key == "st-storage-item-st-access-token" && gated.compareAndSet(false, true)) {
+                        if (key == "st-storage-item-st-access-token" && requested.isCompleted &&
+                            gated.compareAndSet(false, true)) {
                             entered.countDown()
                             check(proceed.await(5, TimeUnit.SECONDS)) { "Token read was not released" }
                         }
@@ -196,7 +200,7 @@ class EmailChangeGoogleCompletionInstrumentedTest {
         release.complete(Unit)
         val signIn = async(Dispatchers.IO) {
             runCatching {
-                rownd.authRepo.exchangeGoogleIdToken("provider-id-token", RowndSignInIntent.SignIn,
+                rownd.authRepo.exchangeGoogleIdToken("provider-id-token",
                     context = gatedContext, emailChangeSignIn = true, isCurrent = { owned.get() })
                 completed = true
             }

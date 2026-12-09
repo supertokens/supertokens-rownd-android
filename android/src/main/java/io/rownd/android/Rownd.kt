@@ -652,7 +652,9 @@ internal data class RowndSignInJsOptions(
     @SerialName("identifier")
     var userIdentifier: String? = null,
     @SerialName("error_message")
-    var errorMessage: String? = null
+    var errorMessage: String? = null,
+    @SerialName("error_kind")
+    var errorKind: String? = null,
 ) : RowndSignInOptionsBase() {
     override fun toJsonString(): String {
         return json.encodeToString(serializer(), this)

@@ -15,7 +15,6 @@ import io.ktor.client.statement.HttpStatement
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.rownd.android.Rownd
-import io.rownd.android.RowndSignInIntent
 import io.rownd.android.models.domain.AuthState
 import io.rownd.android.models.network.SignInUpResponse
 import io.rownd.android.models.network.SignOutRequestBody
@@ -24,7 +23,9 @@ import io.rownd.android.util.AuthenticatedApiClient
 import io.rownd.android.util.LegacyMigrationApiClient
 import io.rownd.android.util.RowndContext
 import io.rownd.android.util.RowndException
+import io.rownd.android.util.SignInUpRefusedException
 import io.rownd.android.util.SuperTokensSessionBridge
+import io.rownd.android.util.shouldLinkThirdPartyToSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
@@ -311,13 +312,23 @@ class AuthRepo @Inject constructor() {
 
     internal suspend fun exchangeGoogleIdToken(
         idToken: String,
-        intent: RowndSignInIntent?,
         context: Context = rowndContext.client?.appHandleWrapper?.app?.get()?.applicationContext
             ?: throw RowndException("No application context available"),
         emailChangeSignIn: Boolean = false,
+        purpose: String? = null,
         isCurrent: () -> Boolean = { true },
     ): SignInUpResponse {
-        val st = stateRepo.state.value.appConfig.config.supertokens
+        val state = stateRepo.state.value
+        val previousToken = SuperTokensSessionBridge.storedAccessToken(context)
+        val shouldLink = shouldLinkThirdPartyToSession(
+            purpose = purpose,
+            emailChangeSignIn = emailChangeSignIn,
+            authLevel = state.user.authLevel,
+            hasSession = previousToken != null &&
+                SuperTokensSessionBridge.isSameSession(previousToken, state.auth.accessToken) &&
+                !SuperTokensSessionBridge.getRefreshToken(context).isNullOrBlank(),
+        )
+        val st = state.appConfig.config.supertokens
         val apiDomain = st.appInfo.apiDomain
         val apiBasePath = st.appInfo.apiBasePath ?: "/auth"
 
@@ -330,21 +341,31 @@ class AuthRepo @Inject constructor() {
                 append(java.net.URLEncoder.encode(it, Charsets.UTF_8.name()))
             }
         }
+        if (!isCurrent()) throw CancellationException("Sign-in presentation was superseded")
         val response = authenticatedApiClient.client.post(signinUpUrl) {
+            headers {
+                append("rid", "thirdparty")
+                append("fdi-version", "3.1")
+            }
             setBody(GoogleSignInUpBody(
                 thirdPartyId = "google",
                 oAuthTokens = mapOf("id_token" to idToken),
                 intent = if (emailChangeSignIn) "sign_in" else null,
-                shouldTryLinkingWithSessionUser = if (emailChangeSignIn) false else null,
+                shouldTryLinkingWithSessionUser = shouldLink,
             ))
         }.body<SignInUpResponse>()
 
-        if (emailChangeSignIn) check(response.status == "OK") { "Provider sign-in did not succeed" }
-        if (!isCurrent()) throw kotlinx.coroutines.CancellationException("Sign-in presentation was superseded")
+        if (response.status != "OK") throw SignInUpRefusedException(response.status, response.reason)
+        if (!isCurrent()) throw CancellationException("Sign-in presentation was superseded")
         val adopted = SuperTokensSessionBridge.syncRowndAuthStateFromSuperTokens(
             context, stateRepo.getStore(), isCurrent, commitsSignIn = true,
-        )
-        if (emailChangeSignIn) check(adopted) { "Native session was not adopted" }
+        ) { token ->
+            // First-factor sign-in must not report success using the unrelated session it started
+            // with. Linking, on the other hand, keeps its session (possibly with refreshed claims).
+            SuperTokensSessionBridge.isSameSession(previousToken, token) == shouldLink
+        }
+        if (!isCurrent()) throw CancellationException("Sign-in presentation was superseded")
+        check(adopted) { "Native session was not adopted" }
         signInRepo.setLastSignInMethod("google")
 
         return response
@@ -399,6 +420,6 @@ class AuthRepo @Inject constructor() {
         val thirdPartyId: String,
         val oAuthTokens: Map<String, String>,
         val intent: String? = null,
-        val shouldTryLinkingWithSessionUser: Boolean? = null,
+        val shouldTryLinkingWithSessionUser: Boolean,
     )
 }
