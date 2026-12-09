@@ -1,13 +1,19 @@
 package io.rownd.android
 
-import android.app.Application
 import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.supertokens.session.FrontToken
 import com.supertokens.session.SuperTokens
 import com.supertokens.session.SuperTokensInterceptor
-import io.rownd.android.models.domain.AuthState
+import io.ktor.client.engine.mock.MockEngineConfig
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.headersOf
+import io.rownd.android.di.module.FakeNetworkModule
+import io.rownd.android.models.domain.AppConfigConfig
+import io.rownd.android.models.domain.AppConfigState
+import io.rownd.android.models.domain.SuperTokensAppInfo
+import io.rownd.android.models.domain.SuperTokensConfig
 import io.rownd.android.models.repos.StateAction
 import io.rownd.android.util.SuperTokensSessionBridge
 import io.rownd.android.views.HubPageSelector
@@ -35,10 +41,18 @@ class FrontTokenCoherenceInstrumentedTest {
         SuperTokensSessionBridge.clearLocalSession(context)
         SuperTokens.Builder(context, config.androidUrl).apiBasePath("/auth").tokenTransferMethod("header").build()
         SuperTokensSessionBridge.isInitialized.set(true)
-        Rownd._registerActivityLifecycle(context.applicationContext as Application)
-        Rownd.config.apiUrl = config.androidUrl
-        Rownd.store = Rownd.stateRepo.getStore()
-        Rownd.store.dispatch(StateAction.SetAuth(AuthState()))
+        // The bridge hydrates the profile asynchronously. Only the protected request below
+        // needs the real intercepting transport, and it finishes before SDK teardown.
+        val profileEngine = MockEngineConfig().apply {
+            addHandler { request ->
+                assertEquals("/auth/plugin/rownd/user", request.url.encodedPath)
+                respond("""{"data":{}}""", headers = headersOf("Content-Type", "application/json"))
+            }
+        }
+        val rownd = RowndClient(DaggerTestRowndGraph.builder().fakeNetworkModule(FakeNetworkModule(profileEngine)).build())
+        rownd.stateRepo.getStore().dispatch(StateAction.SetAppConfig(AppConfigState(config = AppConfigConfig(
+            supertokens = SuperTokensConfig(SuperTokensAppInfo(config.androidUrl, "/auth")),
+        ))))
         val response = OkHttpClient().newCall(Request.Builder().url("${config.androidUrl}/test/st-session")
             .header("st-auth-mode", "header")
             .post("""{"userId":"coherent-front-token-user"}""".toRequestBody("application/json".toMediaType())).build()).execute()
@@ -52,7 +66,7 @@ class FrontTokenCoherenceInstrumentedTest {
         val generation = SuperTokensSessionBridge.currentSignOutGeneration()
         lateinit var web: RowndWebView
         instrumentation.runOnMainSync {
-            web = RowndWebView(context, null).apply { rowndClient = Rownd; targetPage = HubPageSelector.SignIn }
+            web = RowndWebView(context, null).apply { rowndClient = rownd; targetPage = HubPageSelector.SignIn }
         }
         fun snapshot(stage: String) {
             val front = SuperTokensSessionBridge.getFrontToken(context)
@@ -60,7 +74,7 @@ class FrontTokenCoherenceInstrumentedTest {
                 .getString("st-storage-item-st-access-token", null)
             println("FRONT_TOKEN_STAGE stage=$stage generation=${SuperTokensSessionBridge.currentSignOutGeneration()} " +
                 "nativeAccessSha256=${nativeAccess?.let(::hash)} frontSha256=${front?.let(::hash)} " +
-                "suppliedFrontMatches=${front == suppliedFront} rowndAccessMatches=${Rownd.state.value.auth.accessToken == access}")
+                "suppliedFrontMatches=${front == suppliedFront} rowndAccessMatches=${rownd.state.value.auth.accessToken == access}")
         }
         val originalWrite = SuperTokensSessionBridge.writeSession
         val bridge = web.rowndJavascriptInterface
@@ -70,8 +84,8 @@ class FrontTokenCoherenceInstrumentedTest {
         try {
             bridge.postSecureMessage(JSONObject().put("type", "authentication").put("payload", tokens).toString())
             val deadline = System.currentTimeMillis() + 5_000
-            while (Rownd.state.value.auth.accessToken != access && System.currentTimeMillis() < deadline) Thread.sleep(25)
-            assertTrue("Rownd must adopt the same harness-issued token", access == Rownd.state.value.auth.accessToken)
+            while (rownd.state.value.auth.accessToken != access && System.currentTimeMillis() < deadline) Thread.sleep(25)
+            assertTrue("Rownd must adopt the same harness-issued token", access == rownd.state.value.auth.accessToken)
             assertTrue("Native access token must match", access == SuperTokensSessionBridge.getAccessToken(context))
             assertTrue("Native front token must match", suppliedFront == SuperTokensSessionBridge.getFrontToken(context))
             assertEquals(expected.getString("sub"), FrontToken.getToken(context).getString("uid"))
@@ -88,13 +102,14 @@ class FrontTokenCoherenceInstrumentedTest {
             assertEquals(expected.getString("sessionHandle"), current.getString("sessionHandle"))
             assertEquals(current.getString("sub"), FrontToken.getToken(context).getString("uid"))
             assertEquals(generation, SuperTokensSessionBridge.currentSignOutGeneration())
-            assertTrue(Rownd.state.value.auth.isAuthenticated)
+            assertTrue(rownd.state.value.auth.isAuthenticated)
             println("FRONT_TOKEN_COHERENCE protectedStatus=200 sameOwner=true sameSession=true frontOwnerMatches=true generationUnchanged=true ownerSha256=${hash(current.getString("sub"))} sessionSha256=${hash(current.getString("sessionHandle"))}")
         } finally {
             snapshot("assertion-finished")
             SuperTokensSessionBridge.writeSession = originalWrite
             bridge.syncAuthenticationState = originalSync
             instrumentation.runOnMainSync { web.destroy() }
+            rownd.authenticatedApiClient.client.close()
             SuperTokensSessionBridge.clearLocalSession(context)
             SuperTokens.resetForTests()
             SuperTokensSessionBridge.isInitialized.set(false)

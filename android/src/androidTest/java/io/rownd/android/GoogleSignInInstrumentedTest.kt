@@ -42,14 +42,10 @@ class GoogleSignInInstrumentedTest {
             harnessConfig = HarnessClient.getConfig()
             val context = InstrumentationRegistry.getInstrumentation().targetContext
 
-            try {
-                SuperTokens.Builder(context, harnessConfig.androidUrl)
-                    .apiBasePath("/auth")
-                    .tokenTransferMethod("header")
-                    .build()
-            } catch (_: Exception) {
-                // Already initialized by another test class in the same run
-            }
+            SuperTokens.Builder(context, harnessConfig.androidUrl)
+                .apiBasePath("/auth")
+                .tokenTransferMethod("header")
+                .build()
             SuperTokensSessionBridge.isInitialized.set(true)
         }
 
