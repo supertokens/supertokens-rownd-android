@@ -158,10 +158,20 @@ class NativeGoogleSignInResultInstrumentedTest {
         assertLinked()
     }
 
-    private fun assertLinked() {
+    @Test fun guestUpgradeLinksBeforeTheSessionProfileHasLoaded() = runBlocking {
+        val guestToken = JwtGenerator().generateTestJwt(sessionHandle = "native-guest", authLevel = "guest")
+        SuperTokensSessionBridge.bootstrapSession(context, guestToken, "guest-refresh", replaceExisting = true)
+
+        assertNull(rownd.state.value.auth.accessToken)
+        completeGoogleSignIn()
+
+        assertLinked(guestToken)
+    }
+
+    private fun assertLinked(expectedToken: String = token) {
         assertTrue(body.getBoolean("shouldTryLinkingWithSessionUser"))
         assertEquals("3.1", fdiVersion)
-        assertEquals(token, rownd.state.value.auth.accessToken)
+        assertEquals(expectedToken, rownd.state.value.auth.accessToken)
         assertEquals(RowndEventType.SignInCompleted, events.single().event)
         assertEquals(RowndSignInLoginStep.Success, presentations.single().loginStep)
     }

@@ -320,13 +320,15 @@ class AuthRepo @Inject constructor() {
     ): SignInUpResponse {
         val state = stateRepo.state.value
         val previousToken = SuperTokensSessionBridge.storedAccessToken(context)
+        // The current session can already be anonymous before its profile has loaded.
+        val authLevel = SuperTokensSessionBridge.rowndAuthLevel(previousToken) ?: state.user.authLevel.takeIf {
+            SuperTokensSessionBridge.isSameSession(previousToken, state.auth.accessToken)
+        }
         val shouldLink = shouldLinkThirdPartyToSession(
             purpose = purpose,
             emailChangeSignIn = emailChangeSignIn,
-            authLevel = state.user.authLevel,
-            hasSession = previousToken != null &&
-                SuperTokensSessionBridge.isSameSession(previousToken, state.auth.accessToken) &&
-                !SuperTokensSessionBridge.getRefreshToken(context).isNullOrBlank(),
+            authLevel = authLevel,
+            hasSession = previousToken != null && !SuperTokensSessionBridge.getRefreshToken(context).isNullOrBlank(),
         )
         val st = state.appConfig.config.supertokens
         val apiDomain = st.appInfo.apiDomain
