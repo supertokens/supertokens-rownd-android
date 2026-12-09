@@ -36,6 +36,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class NativeGoogleSignInResultInstrumentedTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val previousStore = runCatching { Rownd.store }.getOrNull()
     private val token = JwtGenerator().generateTestJwt(sessionHandle = "native-google")
     private lateinit var rownd: RowndClient
     private val events = mutableListOf<RowndEvent>()
@@ -60,6 +61,8 @@ class NativeGoogleSignInResultInstrumentedTest {
             }
         }
         rownd = RowndClient(DaggerTestRowndGraph.builder().fakeNetworkModule(FakeNetworkModule(engine)).build())
+        // Completion deduplication reads the singleton store even for this test client.
+        Rownd.store = rownd.stateRepo.getStore()
         rownd.appHandleWrapper = AppLifecycleListener(context.applicationContext as Application)
         rownd.stateRepo.getStore().dispatch(StateAction.SetAppConfig(AppConfigState(config = AppConfigConfig(
             supertokens = SuperTokensConfig(SuperTokensAppInfo("https://api.example", "/auth")),
@@ -69,6 +72,7 @@ class NativeGoogleSignInResultInstrumentedTest {
     }
 
     @After fun tearDown() {
+        Rownd.store = previousStore ?: Rownd.stateRepo.getStore()
         rownd.appHandleWrapper?.unregister()
         rownd.authenticatedApiClient.client.close()
         SuperTokensSessionBridge.clearLocalSession(context)
@@ -142,9 +146,10 @@ class NativeGoogleSignInResultInstrumentedTest {
 
     @Test fun guestAndInstantUpgradeRequestLinkingAndKeepTheExistingSession() = runBlocking {
         for (authLevel in listOf(AuthLevel.Guest, AuthLevel.Instant)) {
-            installSession(authLevel)
+            val anonymousToken = JwtGenerator().generateTestJwt(sessionHandle = "native-${authLevel.name.lowercase()}")
+            installSession(authLevel, anonymousToken)
             completeGoogleSignIn()
-            assertLinked()
+            assertLinked(anonymousToken)
             presentations.clear()
             events.clear()
         }
@@ -172,12 +177,13 @@ class NativeGoogleSignInResultInstrumentedTest {
         assertTrue(body.getBoolean("shouldTryLinkingWithSessionUser"))
         assertEquals("3.1", fdiVersion)
         assertEquals(expectedToken, rownd.state.value.auth.accessToken)
-        assertEquals(RowndEventType.SignInCompleted, events.single().event)
+        assertEquals(expectedToken, SuperTokensSessionBridge.storedAccessToken(context))
         assertEquals(RowndSignInLoginStep.Success, presentations.single().loginStep)
+        assertEquals(listOf(RowndEventType.SignInCompleted), events.map { it.event })
     }
 
-    private suspend fun installSession(authLevel: AuthLevel) {
-        SuperTokensSessionBridge.bootstrapSession(context, token, "google-refresh", replaceExisting = true)
+    private suspend fun installSession(authLevel: AuthLevel, accessToken: String = token) {
+        SuperTokensSessionBridge.bootstrapSession(context, accessToken, "google-refresh", replaceExisting = true)
         assertTrue(SuperTokensSessionBridge.syncRowndAuthStateFromSuperTokens(context, rownd.stateRepo.getStore()))
         rownd.stateRepo.getStore().dispatch(StateAction.SetUser(User(authLevel = authLevel)))
     }
