@@ -224,7 +224,7 @@ object SuperTokensSessionBridge {
 
     internal data class SessionIdentity(val handle: String, val userId: String?, val tenantId: String?)
 
-    private fun sessionIdentity(token: String?): SessionIdentity? {
+    internal fun sessionIdentity(token: String?): SessionIdentity? {
         val payload = token?.let(::claims) ?: return null
         val handle = payload.claim("sessionHandle")?.takeIf { it.isNotBlank() } ?: return null
         return SessionIdentity(handle, payload.claim("sub", "userId"), payload.claim("tId", "tenantId"))

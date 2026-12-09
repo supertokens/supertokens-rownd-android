@@ -42,6 +42,12 @@ enum class RowndEventType {
     @SerialName("sign_in_failed")
     SignInFailed,
 
+    @SerialName("sign_in_method_reconnected")
+    SignInMethodReconnected,
+
+    @SerialName("sign_in_method_reconnect_failed")
+    SignInMethodReconnectFailed,
+
     @SerialName("user_updated")
     UserUpdated,
 
@@ -84,6 +90,8 @@ object RowndEventTypeSerializer : KSerializer<RowndEventType> {
             RowndEventType.SignInStarted -> "sign_in_started"
             RowndEventType.SignInCompleted -> "sign_in_completed"
             RowndEventType.SignInFailed -> "sign_in_failed"
+            RowndEventType.SignInMethodReconnected -> "sign_in_method_reconnected"
+            RowndEventType.SignInMethodReconnectFailed -> "sign_in_method_reconnect_failed"
             RowndEventType.UserUpdated -> "user_updated"
             RowndEventType.SignOut -> "sign_out"
             RowndEventType.UserData -> "user_data"
@@ -146,6 +154,8 @@ private fun rowndEventTypeFromName(name: String?): RowndEventType {
         "sign_in_started" -> RowndEventType.SignInStarted
         "sign_in_completed" -> RowndEventType.SignInCompleted
         "sign_in_failed" -> RowndEventType.SignInFailed
+        "sign_in_method_reconnected" -> RowndEventType.SignInMethodReconnected
+        "sign_in_method_reconnect_failed" -> RowndEventType.SignInMethodReconnectFailed
         "user_updated" -> RowndEventType.UserUpdated
         "sign_out" -> RowndEventType.SignOut
         "user_data" -> RowndEventType.UserData

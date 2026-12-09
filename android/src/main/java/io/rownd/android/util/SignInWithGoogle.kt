@@ -3,6 +3,7 @@ package io.rownd.android.util
 import android.accounts.Account
 import android.accounts.AccountManager
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
@@ -70,6 +71,23 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
 
     internal var rememberedRequestSignIn: (() -> Unit)? = null
     internal var showSignIn: (RowndSignInJsOptions) -> Unit = { Rownd.requestSignIn(it) }
+
+    internal var getReconnectIdToken: suspend () -> String = {
+        val clientId = getGoogleConfig()?.takeIf { it.enabled }?.clientId?.takeUnless(String::isBlank)
+            ?: throw RowndException(SIGN_IN_WITH_GOOGLE_NOT_ENABLED)
+        val activity = rowndContext.client?.appHandleWrapper?.activity?.get()
+            ?: throw RowndException("No activity available for Google reconnect")
+        val request = GetCredentialRequest.Builder().addCredentialOption(
+            GetGoogleIdOption.Builder().setServerClientId(clientId)
+                .setFilterByAuthorizedAccounts(false)
+                .setAutoSelectEnabled(false)
+                .setNonce(UUID.randomUUID().toString())
+                .build(),
+        ).build()
+        val credential = CredentialManager.create(activity).getCredential(activity, request).credential as? CustomCredential
+        check(credential?.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)
+        GoogleIdTokenCredential.createFrom(credential.data).idToken
+    }
 
     @Inject
     lateinit var authRepo: AuthRepo
@@ -225,6 +243,44 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
                     handleSignInWithGoogleFailure(e, signInRequest, wasUserInitiated)
                 }
             }
+        }
+    }
+
+    internal suspend fun reconnect(
+        marker: ReconnectMarker?,
+        documentToken: String,
+        context: Context,
+        isCurrent: () -> Boolean,
+    ): ReconnectNotice {
+        if (marker == null) return ReconnectNotice.from(RECONNECT_INVALID_REQUEST)
+
+        fun sessionProblem(): ReconnectNotice? {
+            val token = SuperTokensSessionBridge.storedAccessToken(context)
+            val session = SuperTokensSessionBridge.sessionIdentity(token)
+                ?: return ReconnectNotice.from(RECONNECT_UNAUTHORISED)
+            return ReconnectNotice.from(RECONNECT_ACCOUNT_CHANGED).takeUnless {
+                session.userId == marker.expectedUserId && SuperTokensSessionBridge.sameSession(documentToken, token)
+            }
+        }
+        return try {
+            sessionProblem()?.let { return it }
+            val token = getReconnectIdToken()
+            if (!isCurrent()) throw CancellationException("Reconnect presentation was superseded")
+            sessionProblem()?.let { return it }
+            authRepo.exchangeGoogleIdToken(token, context, reconnect = marker, isCurrent = {
+                isCurrent() && sessionProblem() == null
+            })
+            rowndContext.client?.userRepo?.loadUserAsync {
+                SuperTokensSessionBridge.sameSession(documentToken, SuperTokensSessionBridge.storedAccessToken(context))
+            }
+            ReconnectNotice.from(null)
+        } catch (error: SignInUpRefusedException) {
+            ReconnectNotice.from(error.reason ?: error.status)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w("Rownd.Google", "Google reconnect failed: ${error.javaClass.simpleName}")
+            ReconnectNotice.from("GENERAL_ERROR")
         }
     }
 
