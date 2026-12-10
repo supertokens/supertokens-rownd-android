@@ -943,11 +943,14 @@ class NativeSignInHandoffInstrumentedTest {
     }
 
     private fun emailChangeGoogleFailureOptions(message: String?, errorKind: String?): JSONObject {
-        val source = currentWebView()!!
-        onMain { source.rowndJavascriptInterface.postSecureMessage(emailChangeMessage()) }
-        val signIn = awaitWebView { it !== source && it.targetPage == HubPageSelector.SignIn && it.emailChangeRequestId != null }
+        val signIn = currentWebView()!!
+        val descriptor = EmailChangeDescriptor(2, "email-request-123456", EmailChangeDescriptor.LocalDraft(
+            "owner", "public", "config", EmailChangeDescriptor.Changes("destination@example.test")), System.currentTimeMillis() + 60_000)
         val options = AtomicReference<JSONObject>()
         onMain {
+            signIn.targetPage = HubPageSelector.SignIn
+            signIn.configureEmailChange(descriptor, resume = false)
+            signIn.emailChangeIsCurrent = { true }
             signIn.rowndJavascriptInterface.startEmailChangeGoogleSignIn = { isCurrent, _, failed ->
                 assertTrue(isCurrent())
                 failed(message, errorKind)
