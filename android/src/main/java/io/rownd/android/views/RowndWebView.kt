@@ -866,6 +866,14 @@ class RowndJavascriptInterface constructor(
         )
     }
 
+    internal var startEmailChangeGoogleSignIn: (
+        isCurrent: () -> Boolean,
+        completed: () -> Boolean,
+        failed: (String?, String?) -> Unit,
+    ) -> Unit = { isCurrent, completed, failed ->
+        parentWebView.rowndClient.signInWithGoogle.signInForEmailChange(isCurrent, completed, failed)
+    }
+
     private fun showAuthenticationFailure(messageGeneration: Long, signOutGeneration: Long) {
         parentWebView.lifecycleScope.launch {
             if (!disposed && messageGeneration == authenticationGeneration.get() &&
@@ -1210,14 +1218,14 @@ class RowndJavascriptInterface constructor(
                     val signInWithGoogleMessage = (interopMessage as TriggerSignInWithGoogleMessage).payload
                     if (parentWebView.emailChangeRequestId != null && parentWebView.targetPage == HubPageSelector.SignIn) {
                         if (!parentWebView.emailChangeIsCurrent()) return
-                        parentWebView.rowndClient.signInWithGoogle.signInForEmailChange(
-                            isCurrent = { !disposed && parentWebView.emailChangeIsCurrent() },
-                            completed = { parentWebView.nativeEmailChangeAuthenticated?.invoke() == true },
-                            failed = { message, errorKind ->
+                        startEmailChangeGoogleSignIn(
+                            { !disposed && parentWebView.emailChangeIsCurrent() },
+                            { parentWebView.nativeEmailChangeAuthenticated?.invoke() == true },
+                            { message, errorKind ->
                                 if (!disposed && parentWebView.emailChangeIsCurrent()) parentWebView.loadNewPage(
                                     HubPageSelector.SignIn, RowndSignInJsOptions(intent = RowndSignInIntent.SignIn,
                                         loginStep = if (message == null) RowndSignInLoginStep.Init else RowndSignInLoginStep.Error,
-                                        signInType = RowndSignInType.Google,
+                                        signInType = RowndSignInType.Google.takeIf { message != null },
                                         errorMessage = message, errorKind = errorKind).toJsonString(),
                                 )
                             },

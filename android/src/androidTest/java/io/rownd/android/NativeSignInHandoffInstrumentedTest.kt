@@ -53,6 +53,7 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.delay
+import org.json.JSONObject
 
 @RunWith(AndroidJUnit4::class)
 class NativeSignInHandoffInstrumentedTest {
@@ -917,7 +918,44 @@ class NativeSignInHandoffInstrumentedTest {
             evaluate(source, "window.signInOptions?.error_kind") == "\"disconnected-method\""
         }
         assertEquals("\"error\"", evaluate(source, "window.signInOptions?.login_step"))
-        assertEquals("\"google\"", evaluate(source, "window.signInOptions?.method"))
+        assertEquals("\"undefined\"", evaluate(source, "typeof window.signInOptions?.method"))
+        assertEquals("\"google\"", evaluate(source, "window.signInOptions?.sign_in_type"))
+    }
+
+    @Test
+    fun emailChangeGoogleCancellationDoesNotRelaunchGoogle() {
+        val options = emailChangeGoogleFailureOptions(null, null)
+
+        assertEquals("init", options.getString("login_step"))
+        assertFalse("Cancellation must omit method", options.has("method"))
+        assertFalse(options.has("sign_in_type"))
+    }
+
+    @Test
+    fun emailChangeGoogleRefusalIdentifiesProviderWithoutRelaunchingGoogle() {
+        val options = emailChangeGoogleFailureOptions("SIGN_IN_METHOD_DISCONNECTED", "disconnected-method")
+
+        assertEquals("error", options.getString("login_step"))
+        assertFalse("Refusal must omit method", options.has("method"))
+        assertEquals("google", options.getString("sign_in_type"))
+        assertEquals("SIGN_IN_METHOD_DISCONNECTED", options.getString("error_message"))
+        assertEquals("disconnected-method", options.getString("error_kind"))
+    }
+
+    private fun emailChangeGoogleFailureOptions(message: String?, errorKind: String?): JSONObject {
+        val source = currentWebView()!!
+        onMain { source.rowndJavascriptInterface.postSecureMessage(emailChangeMessage()) }
+        val signIn = awaitWebView { it !== source && it.targetPage == HubPageSelector.SignIn && it.emailChangeRequestId != null }
+        val options = AtomicReference<JSONObject>()
+        onMain {
+            signIn.rowndJavascriptInterface.startEmailChangeGoogleSignIn = { isCurrent, _, failed ->
+                assertTrue(isCurrent())
+                failed(message, errorKind)
+                options.set(JSONObject(signIn.jsFunctionArgsAsJson))
+            }
+            signIn.rowndJavascriptInterface.postSecureMessage(GOOGLE)
+        }
+        return requireNotNull(options.get()) { "Email-change Google failure callback did not run" }
     }
 
     @Test
