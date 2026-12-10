@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.supertokens.session.SuperTokens
+import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.toByteArray
@@ -17,11 +18,15 @@ import io.ktor.http.headersOf
 import io.rownd.android.di.module.FakeNetworkModule
 import io.rownd.android.models.domain.AppConfigConfig
 import io.rownd.android.models.domain.AppConfigState
+import io.rownd.android.models.domain.AuthState
 import io.rownd.android.models.domain.SuperTokensAppInfo
 import io.rownd.android.models.domain.SuperTokensConfig
 import io.rownd.android.models.repos.StateAction
 import io.rownd.android.util.AppLifecycleListener
 import io.rownd.android.util.JwtGenerator
+import io.rownd.android.util.LegacyMigrationApiClient
+import io.rownd.android.util.RowndEvent
+import io.rownd.android.util.RowndEventType
 import io.rownd.android.util.SuperTokensSessionBridge
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +59,9 @@ class EmailChangeGoogleCompletionInstrumentedTest {
     private val profileRequested = CompletableDeferred<Unit>()
     private val releaseProfile = CompletableDeferred<Unit>()
     private val profileRequests = AtomicInteger()
+    private val events = mutableListOf<RowndEvent>()
+    private val revokedSessions = mutableListOf<Pair<String?, String?>>()
+    private lateinit var exchangeEngine: MockEngine
 
     @Before fun setUp() {
         SuperTokens.resetForTests()
@@ -62,26 +70,40 @@ class EmailChangeGoogleCompletionInstrumentedTest {
         SuperTokensSessionBridge.isInitialized.set(true)
         val engine = MockEngineConfig().apply {
             addHandler { request ->
-                if (request.url.encodedPath.endsWith("/user")) {
-                    // Later requests stand for the profile of whichever session replaced the first.
-                    val email = if (profileRequests.incrementAndGet() == 1) "original-google-account@example.com"
-                        else "newer-session@example.com"
-                    profileRequested.complete(Unit)
-                    releaseProfile.await()
-                    return@addHandler respond("""{"data":{"email":"$email"}}""",
-                        HttpStatusCode.OK, headersOf("Content-Type", "application/json"))
-                }
+                assertTrue("Only profile requests should use the authenticated transport", request.url.encodedPath.endsWith("/user"))
+                // Later requests stand for the profile of whichever session replaced the first.
+                val email = if (profileRequests.incrementAndGet() == 1) "original-google-account@example.com"
+                    else "newer-session@example.com"
+                profileRequested.complete(Unit)
+                releaseProfile.await()
+                respond("""{"data":{"email":"$email"}}""", HttpStatusCode.OK, headersOf("Content-Type", "application/json"))
+            }
+        }
+        exchangeEngine = MockEngine { request ->
+            if (request.url.encodedPath == "/auth/signout") {
+                revokedSessions += request.headers["Authorization"] to request.headers["anti-csrf"]
+                respond("""{"status":"OK"}""", HttpStatusCode.OK)
+            } else {
+                assertEquals("/auth/signinup", request.url.encodedPath)
+                assertEquals("header", request.headers["st-auth-mode"])
+                assertEquals(null, request.headers["Authorization"])
                 body = request.body.toByteArray().decodeToString()
                 fdiVersion = request.headers["fdi-version"]
                 requested.complete(Unit)
                 release.await()
-                // Model the normal published interceptor's response adoption, not a continuation token RPC.
-                SuperTokensSessionBridge.bootstrapSession(context, token, "google-refresh", replaceExisting = true)
-                respond(signInUpResponse, HttpStatusCode.OK,
-                    headersOf("Content-Type", "application/json"))
+                respond(signInUpResponse, HttpStatusCode.OK, headersOf(
+                    "Content-Type" to listOf("application/json"),
+                    "st-access-token" to listOf(token),
+                    "st-refresh-token" to listOf("google-refresh"),
+                    "anti-csrf" to listOf("issued-anti-csrf"),
+                ))
             }
         }
         rownd = RowndClient(DaggerTestRowndGraph.builder().fakeNetworkModule(FakeNetworkModule(engine)).build())
+        val exchangeClient = LegacyMigrationApiClient(rownd.rowndContext, exchangeEngine)
+        rownd.authRepo.legacyMigrationApiClient = exchangeClient
+        rownd.signInWithGoogle.authRepo.legacyMigrationApiClient = exchangeClient
+        rownd.eventEmitter.addListener { events += it }
         rownd.appHandleWrapper = AppLifecycleListener(context.applicationContext as Application)
         rownd.stateRepo.getStore().dispatch(StateAction.SetAppConfig(AppConfigState(config = AppConfigConfig(
             supertokens = SuperTokensConfig(SuperTokensAppInfo("https://api.example", "/auth")),
@@ -94,6 +116,8 @@ class EmailChangeGoogleCompletionInstrumentedTest {
         rownd.appHandleWrapper?.unregister()
         rownd.closeNativeEmailVerificationTransport()
         rownd.authenticatedApiClient.client.close()
+        rownd.authRepo.legacyMigrationApiClient.client.close()
+        exchangeEngine.close()
         SuperTokensSessionBridge.clearLocalSession(context)
         SuperTokens.resetForTests()
         SuperTokensSessionBridge.isInitialized.set(false)
@@ -156,7 +180,7 @@ class EmailChangeGoogleCompletionInstrumentedTest {
         assertEquals(if (supersede) newerToken else token, rownd.state.value.auth.accessToken)
     }
 
-    @Test fun supersededProviderResponseCannotResumeOrSynchronizeRowndAuth() = runBlocking {
+    @Test fun supersededProviderResponseCannotResumeOrInstallNativeAuth() = runBlocking {
         val signIn = async(Dispatchers.IO) {
             runCatching {
                 rownd.signInWithGoogle.completeEmailChangeGoogleSignIn("provider-id-token", { current }) {
@@ -171,8 +195,8 @@ class EmailChangeGoogleCompletionInstrumentedTest {
         withTimeout(5_000) { signIn.await() }
         assertFalse(completed)
         assertEquals(null, rownd.state.value.auth.accessToken)
-        // Upstream can still write native tokens before our ownership check: known 0.5.4 limitation.
-        assertEquals(token, SuperTokensSessionBridge.getAccessToken(context))
+        assertEquals(null, SuperTokensSessionBridge.storedAccessToken(context))
+        assertEquals(listOf("Bearer $token" to "issued-anti-csrf"), revokedSessions)
     }
 
     @Test fun ownershipLostDuringProviderTokenReadCannotCommitCompatibilityAuth() = runBlocking {
@@ -214,8 +238,7 @@ class EmailChangeGoogleCompletionInstrumentedTest {
             assertEquals(generation, SuperTokensSessionBridge.currentSignOutGeneration())
             assertEquals("Lost ownership must prevent Rownd SetAuth", null, rownd.state.value.auth.accessToken)
             assertFalse(completed)
-            // The published interceptor's native write remains a separate upstream limitation.
-            assertEquals(token, SuperTokensSessionBridge.getAccessToken(context))
+            assertEquals(null, SuperTokensSessionBridge.storedAccessToken(context))
         } finally { proceed.countDown() }
     }
 
@@ -227,9 +250,13 @@ class EmailChangeGoogleCompletionInstrumentedTest {
             true
         }
         assertFalse(completed)
+        assertEquals(null, SuperTokensSessionBridge.storedAccessToken(context))
     }
 
     @Test fun derivedNewProviderAccountDoesNotResumeSavedDraft() = runBlocking {
+        val existing = JwtGenerator().generateTestJwt(sessionHandle = "current-session")
+        SuperTokensSessionBridge.bootstrapSession(context, existing, "current-refresh")
+        rownd.stateRepo.getStore().dispatch(StateAction.SetAuth(AuthState(accessToken = existing)))
         signInUpResponse = """{"status":"OK","createdNewRecipeUser":true}"""
         release.complete(Unit)
         releaseProfile.complete(Unit)
@@ -241,5 +268,13 @@ class EmailChangeGoogleCompletionInstrumentedTest {
 
         assertFalse("A new Google recipe must not resume the saved draft", accepted)
         assertFalse(completed)
+        assertTrue("The rejected response must not replace the native session",
+            existing == SuperTokensSessionBridge.storedAccessToken(context))
+        assertEquals("current-refresh", SuperTokensSessionBridge.getRefreshToken(context))
+        assertTrue("The rejected response must not replace Rownd auth", existing == rownd.state.value.auth.accessToken)
+        assertEquals(listOf("Bearer $token" to "issued-anti-csrf"), revokedSessions)
+        assertEquals(RowndEventType.SignInFailed, events.single().event)
+        assertEquals("Sign in to an existing account to continue this email change", events.single().data["error"])
+        assertEquals(0, profileRequests.get())
     }
 }

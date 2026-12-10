@@ -15,6 +15,7 @@ import io.ktor.client.statement.HttpStatement
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.rownd.android.Rownd
+import io.rownd.android.RowndSignInUserType
 import io.rownd.android.models.domain.AuthState
 import io.rownd.android.models.network.SignInUpResponse
 import io.rownd.android.models.network.SignOutRequestBody
@@ -30,9 +31,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -334,6 +337,9 @@ class AuthRepo @Inject constructor() {
                 append(java.net.URLEncoder.encode(it, Charsets.UTF_8.name()))
             }
         }
+        if (emailChangeSignIn) {
+            return exchangeEmailChangeGoogleIdToken(idToken, context, signinUpUrl, "$apiDomain$apiBasePath/signout", isCurrent)
+        }
         if (!isCurrent()) throw CancellationException("Sign-in presentation was superseded")
         val response = authenticatedApiClient.client.post(signinUpUrl) {
             headers {
@@ -343,7 +349,6 @@ class AuthRepo @Inject constructor() {
             setBody(GoogleSignInUpBody(
                 thirdPartyId = "google",
                 oAuthTokens = mapOf("id_token" to idToken),
-                intent = if (emailChangeSignIn) "sign_in" else null,
                 shouldTryLinkingWithSessionUser = shouldLink,
             ))
         }.body<SignInUpResponse>()
@@ -362,6 +367,80 @@ class AuthRepo @Inject constructor() {
         signInRepo.setLastSignInMethod("google")
 
         return response
+    }
+
+    private suspend fun exchangeEmailChangeGoogleIdToken(
+        idToken: String,
+        context: Context,
+        signinUpUrl: String,
+        revocationUrl: String,
+        isCurrent: () -> Boolean,
+    ): SignInUpResponse {
+        val previousToken = SuperTokensSessionBridge.storedAccessToken(context)
+        val generation = SuperTokensSessionBridge.currentSignOutGeneration()
+        if (!isCurrent()) throw CancellationException("Email-change sign-in was superseded")
+        // The interceptor would install response headers before we can reject a newly created user.
+        val http = legacyMigrationApiClient.client.post(signinUpUrl) {
+            expectSuccess = false
+            retry { maxRetries = 0 }
+            headers {
+                append("rid", "thirdparty")
+                append("fdi-version", "3.1")
+                append("st-auth-mode", "header")
+            }
+            setBody(GoogleSignInUpBody(
+                thirdPartyId = "google",
+                oAuthTokens = mapOf("id_token" to idToken),
+                intent = "sign_in",
+                shouldTryLinkingWithSessionUser = false,
+            ))
+        }
+        val issued = http.headers["st-access-token"]?.takeIf { it.isNotBlank() }?.let {
+            SuperTokensSessionBridge.SignedOutSession(it, http.headers["st-refresh-token"], http.headers["anti-csrf"])
+        }
+        var adopted = false
+        try {
+            check(http.status == HttpStatusCode.OK) { "Email-change sign-in failed with HTTP ${http.status.value}" }
+            val response = http.body<SignInUpResponse>()
+            if (response.status != "OK") throw SignInUpRefusedException(response.status, response.reason)
+            if (response.userType == RowndSignInUserType.NewUser) return response
+
+            fun ownsSession() = SuperTokensSessionBridge.storedAccessToken(context) == previousToken && isCurrent()
+            val refreshToken = issued?.refreshToken
+            check(issued != null && !refreshToken.isNullOrBlank() &&
+                !SuperTokensSessionBridge.isSameSession(previousToken, issued.accessToken)) { "Native session was not issued" }
+            withContext(Dispatchers.IO) {
+                SuperTokensSessionBridge.sessionMutationMutex.withLock {
+                    SuperTokensSessionBridge.bootstrapSessionIfCurrent(
+                        context, issued.accessToken, refreshToken, http.headers["front-token"], issued.antiCSRF,
+                        replaceExisting = true, expectedSignOutGeneration = generation, commitsSignIn = true,
+                        isCurrent = ::ownsSession,
+                        onCommitted = {
+                            adopted = true
+                            stateRepo.getStore().dispatch(StateAction.AdoptNativeSession(issued.accessToken))
+                        },
+                    )
+                }
+            }
+            if (!isCurrent() || generation != SuperTokensSessionBridge.currentSignOutGeneration()) {
+                throw CancellationException("Email-change sign-in was superseded")
+            }
+            check(adopted) { "Native session was not adopted" }
+            signInRepo.setLastSignInMethod("google")
+            return response
+        } finally {
+            if (!adopted && issued != null && !SuperTokensSessionBridge.isSameSession(previousToken, issued.accessToken)) {
+                withContext(NonCancellable) {
+                    if (!SuperTokensSessionBridge.isSameSession(SuperTokensSessionBridge.storedAccessToken(context), issued.accessToken)) {
+                        try {
+                            revokeSignedOutSession(issued, revocationUrl)
+                        } catch (error: Exception) {
+                            Log.w("Rownd.Auth", "Could not revoke unadopted Google session (${error.javaClass.simpleName})")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun signOutUser() {
