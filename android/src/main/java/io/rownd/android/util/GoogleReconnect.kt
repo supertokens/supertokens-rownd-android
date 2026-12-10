@@ -37,13 +37,14 @@ internal data class ReconnectMarker(
 @ConsistentCopyVisibility
 internal data class ReconnectNotice private constructor(
     @SerialName("sign_in_method_notice") val notice: String,
+    val provider: String,
     val reason: String? = null,
 ) {
     companion object {
         fun from(reason: String?): ReconnectNotice = if (reason == null) {
-            ReconnectNotice("reconnected")
+            ReconnectNotice("reconnected", provider = "google")
         } else {
-            ReconnectNotice("reconnect-failed", reason)
+            ReconnectNotice("reconnect-failed", provider = "google", reason = reason)
         }
     }
 }
@@ -116,11 +117,11 @@ internal class ReconnectSessionGuard(private val storedAccessToken: () -> String
 
 internal fun SignInUpResponse.verifyGoogleReconnect(marker: ReconnectMarker, tenantId: String) {
     if (status != "OK") throw SignInUpRefusedException(status, reason)
-    val userId = user?.string("id")
-    if (userId != marker.expectedUserId) {
+    val user = user ?: throw SignInUpRefusedException(status, RECONNECT_UNVERIFIED)
+    if (user.string("id") != marker.expectedUserId) {
         throw SignInUpRefusedException(status, RECONNECT_ACCOUNT_CHANGED)
     }
-    val hasMethod = (user?.get("loginMethods") as? JsonArray)?.any { item ->
+    val hasMethod = (user["loginMethods"] as? JsonArray)?.any { item ->
         val method = item as? JsonObject ?: return@any false
         val provider = method["thirdParty"] as? JsonObject
         method.string("recipeId") == "thirdparty" && provider?.string("id") == "google" &&

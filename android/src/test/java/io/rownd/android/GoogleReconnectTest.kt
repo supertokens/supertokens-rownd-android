@@ -92,8 +92,8 @@ class GoogleReconnectTest {
                 SignInUpResponse("SIGN_IN_UP_NOT_ALLOWED", reason = reason).verifyGoogleReconnect(marker, "tenant-1")
             }
             val notice = ReconnectNotice.from(error.reason)
-            assertEquals("""{"sign_in_method_notice":"reconnect-failed","reason":"$reason"}""",
-                Json.encodeToString(ReconnectNotice.serializer(), notice))
+            assertEquals(Json.parseToJsonElement("""{"sign_in_method_notice":"reconnect-failed","reason":"$reason","provider":"google"}"""),
+                Json.parseToJsonElement(Json.encodeToString(ReconnectNotice.serializer(), notice)))
         }
     }
 
@@ -108,9 +108,6 @@ class GoogleReconnectTest {
         for (created in listOf(false, true)) {
             result("owner-1", "thirdparty", "google", "tenant-1", created).verifyGoogleReconnect(marker, "tenant-1")
         }
-        assertEquals("""{"sign_in_method_notice":"reconnected"}""",
-            Json.encodeToString(ReconnectNotice.serializer(), ReconnectNotice.from(null)))
-
         val wrongOwner = assertThrows(SignInUpRefusedException::class.java) {
             result("other", "thirdparty", "google", "tenant-1", false).verifyGoogleReconnect(marker, "tenant-1")
         }
@@ -127,10 +124,20 @@ class GoogleReconnectTest {
             }
             assertEquals("SIGN_IN_METHOD_OPERATION_INCOMPLETE", missingMethod.reason)
         }
+    }
+
+    @Test
+    fun `missing user in an OK reconnect response is incomplete`() {
         val missingUser = assertThrows(SignInUpRefusedException::class.java) {
             SignInUpResponse("OK").verifyGoogleReconnect(marker, "tenant-1")
         }
-        assertEquals("SIGN_IN_METHOD_ACCOUNT_CHANGED", missingUser.reason)
+        assertEquals("SIGN_IN_METHOD_OPERATION_INCOMPLETE", missingUser.reason)
+    }
+
+    @Test
+    fun `successful ManageAccount notice identifies Google without sign-in hints`() {
+        assertEquals(Json.parseToJsonElement("""{"sign_in_method_notice":"reconnected","provider":"google"}"""),
+            Json.parseToJsonElement(Json.encodeToString(ReconnectNotice.serializer(), ReconnectNotice.from(null))))
     }
 
     @Test
