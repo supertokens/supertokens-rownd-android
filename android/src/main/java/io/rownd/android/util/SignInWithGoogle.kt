@@ -271,7 +271,8 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
         val signOutGeneration = SuperTokensSessionBridge.currentSignOutGeneration()
         val response = authRepo.exchangeGoogleIdToken(idToken, emailChangeSignIn = true, isCurrent = isCurrent)
         if (!isCurrent() || signOutGeneration != SuperTokensSessionBridge.currentSignOutGeneration()) return false
-        if (response.rownd?.userType == RowndSignInUserType.NewUser) {
+        val userType = response.userType
+        if (userType == RowndSignInUserType.NewUser) {
             emitSignInFailed("Sign in to an existing account to continue this email change")
             return false
         }
@@ -286,7 +287,7 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
         if (accepted) rowndContext.eventEmitter?.emit(RowndEvent(
             event = RowndEventType.SignInCompleted,
             data = signInCompletedEventData(method = RowndSignInType.Google,
-                userType = response.userType, appVariantUserType = response.rownd?.appVariantUserType),
+                userType = userType, appVariantUserType = response.rownd?.appVariantUserType),
         ))
         return accepted
     }
@@ -566,7 +567,7 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
             event = RowndEventType.SignInFailed,
             data = mapOf(
                 "method" to RowndSignInType.Google.value,
-                "error" to error,
+                "error" to (error ?: status ?: "GENERAL_ERROR"),
             ) + if (status == null) emptyMap() else mapOf("reason" to status, "message" to error),
         ))
     }

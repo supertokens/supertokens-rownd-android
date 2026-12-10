@@ -50,7 +50,7 @@ class EmailChangeGoogleCompletionInstrumentedTest {
     private var fdiVersion: String? = null
     private var current = true
     private var completed = false
-    private var userType = "existing_user"
+    private var signInUpResponse = """{"status":"OK","rownd":{"user_type":"existing_user"}}"""
     private val profileRequested = CompletableDeferred<Unit>()
     private val releaseProfile = CompletableDeferred<Unit>()
     private val profileRequests = AtomicInteger()
@@ -77,7 +77,7 @@ class EmailChangeGoogleCompletionInstrumentedTest {
                 release.await()
                 // Model the normal published interceptor's response adoption, not a continuation token RPC.
                 SuperTokensSessionBridge.bootstrapSession(context, token, "google-refresh", replaceExisting = true)
-                respond("""{"status":"OK","rownd":{"user_type":"$userType"}}""", HttpStatusCode.OK,
+                respond(signInUpResponse, HttpStatusCode.OK,
                     headersOf("Content-Type", "application/json"))
             }
         }
@@ -220,12 +220,26 @@ class EmailChangeGoogleCompletionInstrumentedTest {
     }
 
     @Test fun newProviderAccountDoesNotResumeSavedDraft() = runBlocking {
-        userType = "new_user"
+        signInUpResponse = """{"status":"OK","rownd":{"user_type":"new_user"}}"""
         release.complete(Unit)
         rownd.signInWithGoogle.completeEmailChangeGoogleSignIn("provider-id-token", { true }) {
             completed = true
             true
         }
+        assertFalse(completed)
+    }
+
+    @Test fun derivedNewProviderAccountDoesNotResumeSavedDraft() = runBlocking {
+        signInUpResponse = """{"status":"OK","createdNewRecipeUser":true}"""
+        release.complete(Unit)
+        releaseProfile.complete(Unit)
+
+        val accepted = rownd.signInWithGoogle.completeEmailChangeGoogleSignIn("provider-id-token", { true }) {
+            completed = true
+            true
+        }
+
+        assertFalse("A new Google recipe must not resume the saved draft", accepted)
         assertFalse(completed)
     }
 }

@@ -123,6 +123,23 @@ class NativeGoogleSignInResultInstrumentedTest {
         assertEquals("3.1", fdiVersion)
     }
 
+    @Test fun refusalWithoutAReasonReportsTheStatusAsTheError() = runBlocking {
+        response = """{"status":"NO_EMAIL_GIVEN_BY_PROVIDER"}"""
+
+        completeGoogleSignIn()
+
+        val event = events.single()
+        assertEquals(RowndEventType.SignInFailed, event.event)
+        assertEquals("NO_EMAIL_GIVEN_BY_PROVIDER", event.data["reason"])
+        assertEquals("NO_EMAIL_GIVEN_BY_PROVIDER", event.data["error"])
+    }
+
+    @Test fun failureWithoutAReasonOrStatusReportsAGeneralError() {
+        rownd.signInWithGoogle.emitSignInFailed(null)
+
+        assertEquals("GENERAL_ERROR", events.single().data["error"])
+    }
+
     @Test fun okCannotReuseThePreviousSessionWhenNotLinking() = runBlocking {
         installSession(AuthLevel.Verified)
 
