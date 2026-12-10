@@ -2,7 +2,6 @@ package io.rownd.android
 
 import io.rownd.android.models.RowndHubInteropMessage
 import io.rownd.android.models.TriggerSignInWithGoogleMessage
-import io.rownd.android.util.AuthLevel
 import io.rownd.android.util.shouldLinkThirdPartyToSession
 import io.rownd.android.util.thirdPartySignInErrorKind
 import kotlinx.serialization.json.Json
@@ -21,25 +20,18 @@ class NativeThirdPartySignInTest {
         ) as TriggerSignInWithGoogleMessage
 
         assertEquals("connect_account", message.payload?.purpose)
-        assertTrue(shouldLinkThirdPartyToSession(message.payload?.purpose, false, AuthLevel.Verified, true))
-        assertTrue(shouldLinkThirdPartyToSession(message.payload?.purpose, false, null, false))
-        assertFalse(shouldLinkThirdPartyToSession("connect-account", false, AuthLevel.Verified, true))
+        assertTrue(shouldLinkThirdPartyToSession(message.payload?.purpose, false))
+        assertFalse(shouldLinkThirdPartyToSession("connect-account", false))
     }
 
     @Test
-    fun `guest and instant upgrades link only with a session`() {
-        for (authLevel in listOf(AuthLevel.Guest, AuthLevel.Instant)) {
-            assertTrue(shouldLinkThirdPartyToSession(null, false, authLevel, true))
-            assertFalse(shouldLinkThirdPartyToSession(null, false, authLevel, false))
-        }
-        for (authLevel in listOf(null, AuthLevel.Unverified, AuthLevel.Verified)) {
-            assertFalse(shouldLinkThirdPartyToSession(null, false, authLevel, true))
-        }
+    fun `ordinary sign-in does not link even with a guest or instant session`() {
+        assertFalse(shouldLinkThirdPartyToSession(null, false))
     }
 
     @Test
     fun `email change never links`() {
-        assertFalse(shouldLinkThirdPartyToSession("connect_account", true, AuthLevel.Guest, true))
+        assertFalse(shouldLinkThirdPartyToSession("connect_account", true))
     }
 
     @Test

@@ -250,15 +250,6 @@ object SuperTokensSessionBridge {
     private fun JsonObject.claim(vararg names: String) =
         names.firstNotNullOfOrNull { (this[it] as? JsonPrimitive)?.takeIf { value -> value.isString }?.content }
 
-    internal fun rowndAuthLevel(token: String?): AuthLevel? =
-        when (token?.let(::claims)?.claim("https://auth.rownd.io/auth_level", "auth_level")) {
-            "guest" -> AuthLevel.Guest
-            "instant" -> AuthLevel.Instant
-            "unverified" -> AuthLevel.Unverified
-            "verified" -> AuthLevel.Verified
-            else -> null
-        }
-
     internal fun isLikelySuperTokensToken(token: String): Boolean {
         val payload = claims(token) ?: return false
         return listOf("sessionHandle", "tId", "refreshTokenHash1", "parentRefreshTokenHash1").any {

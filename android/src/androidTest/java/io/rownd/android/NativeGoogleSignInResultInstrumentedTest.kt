@@ -37,7 +37,7 @@ import org.junit.runner.RunWith
 class NativeGoogleSignInResultInstrumentedTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val previousStore = runCatching { Rownd.store }.getOrNull()
-    private val token = JwtGenerator().generateTestJwt(sessionHandle = "native-google")
+    private var token = JwtGenerator().generateTestJwt(sessionHandle = "native-google")
     private lateinit var rownd: RowndClient
     private val events = mutableListOf<RowndEvent>()
     private val presentations = mutableListOf<RowndSignInJsOptions>()
@@ -45,6 +45,7 @@ class NativeGoogleSignInResultInstrumentedTest {
     private var fdiVersion: String? = null
     private var response = """{"status":"OK","createdNewRecipeUser":true}"""
     private var issueSession = false
+    private var returningIdentity: String? = null
 
     @Before fun setUp() {
         SuperTokens.resetForTests()
@@ -56,8 +57,20 @@ class NativeGoogleSignInResultInstrumentedTest {
                 assertEquals("/auth/signinup", request.url.encodedPath)
                 body = JSONObject(request.body.toByteArray().decodeToString())
                 fdiVersion = request.headers["fdi-version"]
-                if (issueSession) SuperTokensSessionBridge.bootstrapSession(context, token, "google-refresh", replaceExisting = true)
-                respond(response, headers = headersOf("Content-Type", "application/json"))
+                val link = body.getBoolean("shouldTryLinkingWithSessionUser")
+                val result = when {
+                    returningIdentity == "primary" && link ->
+                        """{"status":"SIGN_IN_UP_NOT_ALLOWED","reason":"ERR_CODE_021"}"""
+                    returningIdentity != null -> {
+                        if (!link) SuperTokensSessionBridge.bootstrapSession(context, token, "google-refresh", replaceExisting = true)
+                        """{"status":"OK","createdNewRecipeUser":false}"""
+                    }
+                    else -> {
+                        if (issueSession) SuperTokensSessionBridge.bootstrapSession(context, token, "google-refresh", replaceExisting = true)
+                        response
+                    }
+                }
+                respond(result, headers = headersOf("Content-Type", "application/json"))
             }
         }
         rownd = RowndClient(DaggerTestRowndGraph.builder().fakeNetworkModule(FakeNetworkModule(engine)).build())
@@ -162,12 +175,14 @@ class NativeGoogleSignInResultInstrumentedTest {
         assertEquals(token, rownd.state.value.auth.accessToken)
     }
 
-    @Test fun guestAndInstantUpgradeRequestLinkingAndKeepTheExistingSession() = runBlocking {
+    @Test fun guestAndInstantSignIntoExistingStandaloneAccountWithoutLinking() = runBlocking {
+        returningIdentity = "standalone"
         for (authLevel in listOf(AuthLevel.Guest, AuthLevel.Instant)) {
+            token = JwtGenerator().generateTestJwt(sessionHandle = "returning-${authLevel.name.lowercase()}")
             val anonymousToken = JwtGenerator().generateTestJwt(sessionHandle = "native-${authLevel.name.lowercase()}")
             installSession(authLevel, anonymousToken)
             completeGoogleSignIn()
-            assertLinked(anonymousToken)
+            assertReturningAccountAdopted()
             presentations.clear()
             events.clear()
         }
@@ -181,21 +196,31 @@ class NativeGoogleSignInResultInstrumentedTest {
         assertLinked()
     }
 
-    @Test fun guestUpgradeLinksBeforeTheSessionProfileHasLoaded() = runBlocking {
+    @Test fun guestSignsIntoExistingPrimaryAccountBeforeTheProfileHasLoaded() = runBlocking {
+        returningIdentity = "primary"
         val guestToken = JwtGenerator().generateTestJwt(sessionHandle = "native-guest", authLevel = "guest")
         SuperTokensSessionBridge.bootstrapSession(context, guestToken, "guest-refresh", replaceExisting = true)
 
         assertNull(rownd.state.value.auth.accessToken)
         completeGoogleSignIn()
 
-        assertLinked(guestToken)
+        assertReturningAccountAdopted()
     }
 
-    private fun assertLinked(expectedToken: String = token) {
+    private fun assertReturningAccountAdopted() {
+        assertEquals(RowndSignInLoginStep.Success, presentations.single().loginStep)
+        assertEquals(token, SuperTokensSessionBridge.storedAccessToken(context))
+        assertEquals(token, rownd.state.value.auth.accessToken)
+        assertFalse(body.getBoolean("shouldTryLinkingWithSessionUser"))
+        assertEquals("3.1", fdiVersion)
+        assertEquals(listOf(RowndEventType.SignInCompleted), events.map { it.event })
+    }
+
+    private fun assertLinked() {
         assertTrue(body.getBoolean("shouldTryLinkingWithSessionUser"))
         assertEquals("3.1", fdiVersion)
-        assertEquals(expectedToken, rownd.state.value.auth.accessToken)
-        assertEquals(expectedToken, SuperTokensSessionBridge.storedAccessToken(context))
+        assertEquals(token, rownd.state.value.auth.accessToken)
+        assertEquals(token, SuperTokensSessionBridge.storedAccessToken(context))
         assertEquals(RowndSignInLoginStep.Success, presentations.single().loginStep)
         assertEquals(listOf(RowndEventType.SignInCompleted), events.map { it.event })
     }

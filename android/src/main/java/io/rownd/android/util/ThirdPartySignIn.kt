@@ -9,12 +9,5 @@ internal fun thirdPartySignInErrorKind(reason: String?): String? = when {
     else -> null
 }
 
-internal fun shouldLinkThirdPartyToSession(
-    purpose: String?,
-    emailChangeSignIn: Boolean,
-    authLevel: AuthLevel?,
-    hasSession: Boolean,
-): Boolean = !emailChangeSignIn && (
-    purpose == "connect_account" ||
-        (hasSession && (authLevel == AuthLevel.Guest || authLevel == AuthLevel.Instant))
-)
+internal fun shouldLinkThirdPartyToSession(purpose: String?, emailChangeSignIn: Boolean): Boolean =
+    !emailChangeSignIn && purpose == "connect_account"
