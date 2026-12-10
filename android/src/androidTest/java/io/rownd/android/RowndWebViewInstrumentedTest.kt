@@ -237,6 +237,7 @@ class RowndWebViewInstrumentedTest {
                 HubPageSelector.ManageAccount,
                 null,
                 targetUrl,
+                accessToken = "fixture-access-token",
             )
         }
 
@@ -264,6 +265,7 @@ class RowndWebViewInstrumentedTest {
                 HubPageSelector.ManageAccount,
                 null,
                 targetUrl,
+                accessToken = "fixture-access-token",
             )
         }
 

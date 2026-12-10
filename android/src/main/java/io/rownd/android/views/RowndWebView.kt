@@ -389,9 +389,10 @@ class RowndWebView(context: Context, attrs: AttributeSet?) : WebView(context, at
         targetPage: HubPageSelector,
         jsFnOptionsAsJson: String?,
         targetUrl: String,
+        accessToken: String? = null,
     ) {
         val requestId = beginTargetPageRequest(targetPage, jsFnOptionsAsJson)
-        setTargetPageRequestUrl(requestId, targetUrl)
+        setTargetPageRequestUrl(requestId, targetUrl, accessToken)
     }
 
     @Synchronized
@@ -687,6 +688,7 @@ class RowndWebViewClient(private val webView: RowndWebView, private val context:
         if (
             webView.secureHubMessagingAvailable &&
             targetPageRequest.targetPage.requiresHubAuthentication() &&
+            (targetPageRequest.accessToken != null || webView.emailChangeDescriptor != null) &&
             hubAuthenticationPageLoadId != finishedPageLoadId
         ) {
             scheduleAuthenticatedTargetFallback(targetPageRequest, finishedPageLoadId, finishedUrl)
@@ -883,7 +885,7 @@ class RowndJavascriptInterface constructor(
         val webView = parentWebView
         val documentToken = webView.documentAccessToken ?: return
         if (webView.targetPage != HubPageSelector.ManageAccount || !isDocumentSessionCurrent() ||
-            webView.hasPendingTargetPageRequest() || webView.isEmailChangePresentation || googleReconnectJob?.isActive == true
+            webView.hasPendingTargetPageRequest() || webView.emailChangeRequestId != null || googleReconnectJob?.isActive == true
         ) return
         val client = webView.rowndClient
         val generation = SuperTokensSessionBridge.currentSignOutGeneration()
@@ -897,10 +899,11 @@ class RowndJavascriptInterface constructor(
         googleReconnectJob = webView.lifecycleScope.launch(start = CoroutineStart.LAZY) {
             val context = webView.context.applicationContext
             val notice = client.signInWithGoogle.reconnect(marker, documentToken, context, ::isCurrent)
+                ?: return@launch
             if (!isCurrent() || SuperTokensSessionBridge.storesAnotherSession(context, documentToken)) return@launch
             webView.loadNewPage(HubPageSelector.ManageAccount, json.encodeToString(ReconnectNotice.serializer(), notice))
             val event = if (notice.reason == null) RowndEventType.SignInMethodReconnected else RowndEventType.SignInMethodReconnectFailed
-            val data = mapOf("provider" to "google", "reason" to notice.reason).filterValues { it != null }
+            val data = mapOf("provider" to notice.provider, "reason" to notice.reason).filterValues { it != null }
             client.eventEmitter.emit(RowndEvent(event, data))
         }
         googleReconnectJob?.start()

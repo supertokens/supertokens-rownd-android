@@ -52,6 +52,7 @@ internal data class ReconnectNotice private constructor(
 internal const val RECONNECT_INVALID_REQUEST = "SIGN_IN_METHOD_RECONNECT_INVALID_REQUEST"
 internal const val RECONNECT_ACCOUNT_CHANGED = "SIGN_IN_METHOD_ACCOUNT_CHANGED"
 internal const val RECONNECT_UNAUTHORISED = "UNAUTHORISED"
+internal const val RECONNECT_PROVIDER_UNAVAILABLE = "SIGN_IN_METHOD_PROVIDER_UNAVAILABLE"
 private const val RECONNECT_UNVERIFIED = "SIGN_IN_METHOD_OPERATION_INCOMPLETE"
 internal const val RECONNECT_SESSION_HEADER = "X-Rownd-Internal-Reconnect-Session"
 
@@ -60,7 +61,7 @@ internal suspend fun HttpClient.exchangeGoogleCredential(
     idToken: String,
     shouldLink: Boolean,
     reconnect: ReconnectMarker?,
-    reconnectSessionToken: String? = null,
+    reconnectSessionHandle: String? = null,
 ): SignInUpResponse {
     val response = post(url) {
         if (reconnect != null) {
@@ -71,7 +72,7 @@ internal suspend fun HttpClient.exchangeGoogleCredential(
         headers {
             append("rid", "thirdparty")
             append("fdi-version", "3.1")
-            reconnectSessionToken?.let { append(RECONNECT_SESSION_HEADER, it) }
+            reconnectSessionHandle?.let { append(RECONNECT_SESSION_HEADER, it) }
         }
         setBody(GoogleSignInUpBody(
             thirdPartyId = "google",
@@ -96,16 +97,18 @@ internal suspend fun HttpClient.exchangeGoogleCredential(
 internal class ReconnectSessionGuard(private val storedAccessToken: () -> String?) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        val expectedSession = request.header(RECONNECT_SESSION_HEADER) ?: return chain.proceed(request)
+        val expectedHandle = request.header(RECONNECT_SESSION_HEADER) ?: return chain.proceed(request)
         val token = request.header("Authorization")?.substringAfter(' ', missingDelimiterValue = "")
-        fun ownsSession() = SuperTokensSessionBridge.sameSession(expectedSession, storedAccessToken())
-        if (!SuperTokensSessionBridge.sameSession(expectedSession, token) || !ownsSession()) {
+        val sentSession = SuperTokensSessionBridge.sessionIdentity(token)
+        fun ownsSession() = sentSession?.handle == expectedHandle &&
+            sentSession == SuperTokensSessionBridge.sessionIdentity(storedAccessToken())
+        if (!ownsSession()) {
             throw IOException("The session changed before sending Google reconnect")
         }
         val response = chain.proceed(request.newBuilder().removeHeader(RECONNECT_SESSION_HEADER).build())
         val headers = response.newBuilder().removeHeader("st-refresh-token")
         if (!ownsSession() || !response.isSuccessful || response.header("front-token").equals("remove", ignoreCase = true) ||
-            !SuperTokensSessionBridge.sameSession(expectedSession, response.header("st-access-token"))
+            sentSession != SuperTokensSessionBridge.sessionIdentity(response.header("st-access-token"))
         ) {
             headers.removeHeader("st-access-token")
                 .removeHeader("front-token")

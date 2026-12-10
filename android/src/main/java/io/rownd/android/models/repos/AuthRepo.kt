@@ -330,16 +330,17 @@ class AuthRepo @Inject constructor() {
     ): SignInUpResponse {
         val state = stateRepo.state.value
         val previousToken = SuperTokensSessionBridge.storedAccessToken(context)
-        val reconnectTenant = reconnect?.let {
+        val reconnectSession = reconnect?.let {
             check(!emailChangeSignIn)
             val session = SuperTokensSessionBridge.sessionIdentity(previousToken)
                 ?: throw SignInUpRefusedException(RECONNECT_UNAUTHORISED, null)
             if (session.userId != reconnect.expectedUserId) {
                 throw SignInUpRefusedException("SIGN_IN_UP_NOT_ALLOWED", RECONNECT_ACCOUNT_CHANGED)
             }
-            session.tenantId?.takeUnless(String::isBlank)
-                ?: throw SignInUpRefusedException(RECONNECT_UNAUTHORISED, null)
+            if (session.tenantId.isNullOrBlank()) throw SignInUpRefusedException(RECONNECT_UNAUTHORISED, null)
+            session
         }
+        val reconnectTenant = reconnectSession?.tenantId
         val shouldLink = shouldLinkThirdPartyToSession(purpose, emailChangeSignIn)
         val st = state.appConfig.config.supertokens
         val apiDomain = st.appInfo.apiDomain
@@ -364,7 +365,7 @@ class AuthRepo @Inject constructor() {
         }
         if (!isCurrent()) throw CancellationException("Sign-in presentation was superseded")
         val response = authenticatedApiClient.client.exchangeGoogleCredential(
-            signinUpUrl, idToken, shouldLink, reconnect, previousToken.takeIf { reconnect != null },
+            signinUpUrl, idToken, shouldLink, reconnect, reconnectSession?.handle,
         )
 
         if (reconnect != null && reconnectTenant != null) {

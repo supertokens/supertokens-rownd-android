@@ -1,6 +1,7 @@
 package io.rownd.android
 
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -9,6 +10,11 @@ import android.webkit.WebViewClient
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.supertokens.session.SuperTokens
 import com.supertokens.session.SuperTokensInterceptor
 import io.ktor.client.engine.mock.MockEngineConfig
@@ -16,9 +22,11 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.http.headersOf
 import io.rownd.android.di.module.FakeNetworkModule
+import io.rownd.android.models.EmailChangeDescriptor
 import io.rownd.android.models.domain.AppConfigConfig
 import io.rownd.android.models.domain.AppConfigState
 import io.rownd.android.models.domain.AuthState
+import io.rownd.android.models.domain.GoogleSignInMethod
 import io.rownd.android.models.domain.SuperTokensAppInfo
 import io.rownd.android.models.domain.SuperTokensConfig
 import io.rownd.android.models.repos.StateAction
@@ -73,6 +81,10 @@ class GoogleReconnectInstrumentedTest {
     private lateinit var rownd: RowndClient
     private lateinit var transport: AuthenticatedApiClient
     private lateinit var view: RowndWebView
+    private lateinit var defaultProof: suspend () -> String
+    private val readyWithoutAuthentication = AtomicReference<Boolean>()
+    private val internalSessionHeader = AtomicReference<String>()
+    private var beforeReconnectGuard: () -> Unit = {}
     private var signInResponse: (Request) -> Response = { response(it, 200, OK) }
     private var refreshResponse: (Request) -> Response = {
         response(it, 401, "{}").newBuilder().header("front-token", "remove").build()
@@ -110,12 +122,21 @@ class GoogleReconnectInstrumentedTest {
                 noticeReady.countDown()
             }
         }
+        defaultProof = rownd.signInWithGoogle.getReconnectIdToken
         rownd.signInWithGoogle.getReconnectIdToken = {
             proofRequests.incrementAndGet()
             "google-proof"
         }
         transport = AuthenticatedApiClient(OkHttp.create {
             addInterceptor(SuperTokensInterceptor())
+            addInterceptor { chain ->
+                val request = chain.request()
+                request.header(RECONNECT_SESSION_HEADER)?.let {
+                    internalSessionHeader.set(it)
+                    beforeReconnectGuard()
+                }
+                chain.proceed(request)
+            }
             addInterceptor(ReconnectSessionGuard { SuperTokensSessionBridge.storedAccessToken(context) })
             addInterceptor { chain ->
                 val request = chain.request()
@@ -128,6 +149,7 @@ class GoogleReconnectInstrumentedTest {
 
     @After
     fun tearDown() {
+        Rownd.emailChangeContinuation.clear()
         if (::view.isInitialized) instrumentation.runOnMainSync { view.destroy() }
         scenario?.close()
         rownd.appHandleWrapper?.unregister()
@@ -228,9 +250,157 @@ class GoogleReconnectInstrumentedTest {
         assertReconnectRequest(requests.first(), originalToken)
         assertNull(SuperTokensSessionBridge.storedAccessToken(context))
         assertEquals(listOf(RowndEventType.SignInMethodReconnectFailed), reconnectEvents())
+        assertEquals("Without an access token, hub_loaded must dispatch ManageAccount immediately",
+            true, readyWithoutAuthentication.get())
     }
 
-    private fun openManageAccountAndReconnect() {
+    @Test
+    fun reconnectWorksAfterManageAccountDeliversTheResumedEmailChange() {
+        val draft = EmailChangeDescriptor(2, "resume-reconnect-123", EmailChangeDescriptor.LocalDraft(
+            "1234567890", "tenant-1", "config", EmailChangeDescriptor.Changes("changed@example.com")),
+            System.currentTimeMillis() + 60_000)
+        openManageAccount {
+            assertTrue(Rownd.emailChangeContinuation.begin(draft))
+            assertTrue(Rownd.emailChangeContinuation.readyForSignIn(draft.requestId))
+            assertTrue(Rownd.emailChangeContinuation.authenticated(draft.requestId))
+            view.emailChangeIsCurrent = { true }
+            view.configureEmailChange(draft, resume = true)
+            view.loadNewPage(HubPageSelector.ManageAccount, "{}")
+        }
+        assertTrue("ManageAccount must deliver the draft first", waitUntil {
+            var delivered = false
+            instrumentation.runOnMainSync {
+                delivered = view.emailChangeRequestId == null && !view.hasPendingTargetPageRequest()
+            }
+            delivered
+        })
+
+        triggerReconnect()
+
+        assertNotice("reconnected", null)
+        assertEquals(1, proofRequests.get())
+    }
+
+    @Test
+    fun cancelledGooglePickerLeavesManageAccountQuietAndAllowsRetry() {
+        rownd.signInWithGoogle.getReconnectIdToken = {
+            proofRequests.incrementAndGet()
+            throw GetCredentialCancellationException()
+        }
+        openManageAccountAndReconnect()
+        instrumentation.waitForIdleSync()
+        assertEquals(1, proofRequests.get())
+        assertEquals(emptyList<RowndEventType>(), reconnectEvents())
+        assertEquals(HubPageSelector.ManageAccount, view.targetPage)
+        assertFalse(view.hasPendingTargetPageRequest())
+        assertFalse(JSONObject(view.jsFunctionArgsAsJson).has("sign_in_method_notice"))
+        assertTrue(requests.isEmpty())
+        rownd.signInWithGoogle.getReconnectIdToken = {
+            proofRequests.incrementAndGet()
+            "google-proof"
+        }
+
+        triggerReconnect()
+
+        assertNotice("reconnected", null)
+        assertEquals(2, proofRequests.get())
+        assertEquals(listOf(RowndEventType.SignInMethodReconnected), reconnectEvents())
+    }
+
+    @Test
+    fun noCredentialFallsBackToTheExplicitGoogleChooser() {
+        useGoogleConfig(GoogleSignInMethod(enabled = true, clientId = "test-google-client"))
+        val options = CopyOnWriteArrayList<String>()
+        rownd.signInWithGoogle.requestReconnectCredential = { _, request ->
+            val option = request.credentialOptions.single()
+            options += option.javaClass.simpleName
+            if (option is GetGoogleIdOption) throw NoCredentialException()
+            assertTrue(option is GetSignInWithGoogleOption)
+            GoogleIdTokenCredential.Builder().setId("google@example.test").setIdToken("google-proof").build()
+        }
+
+        openManageAccountAndReconnect()
+
+        assertNotice("reconnected", null)
+        assertEquals(listOf("GetGoogleIdOption", "GetSignInWithGoogleOption"), options.toList())
+        assertReconnectRequest(requests.single(), originalToken)
+    }
+
+    @Test
+    fun disabledGoogleReconnectReportsProviderUnavailable() {
+        useGoogleConfig(GoogleSignInMethod(enabled = false, clientId = "test-google-client"))
+        assertProviderUnavailable()
+    }
+
+    @Test
+    fun blankGoogleClientIdReportsProviderUnavailable() {
+        useGoogleConfig(GoogleSignInMethod(enabled = true, clientId = " "))
+        assertProviderUnavailable()
+    }
+
+    @Test
+    fun missingRefreshTokenRejectsReconnectBeforeOpeningThePicker() {
+        context.getSharedPreferences("supertokens-android-shared-preferences", Context.MODE_PRIVATE)
+            .edit().remove("st-storage-item-st-refresh-token").apply()
+
+        openManageAccountAndReconnect()
+
+        assertNotice("reconnect-failed", "UNAUTHORISED")
+        assertEquals(0, proofRequests.get())
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun reconnectCarriesOnlyTheSessionHandleInItsInternalHeader() {
+        openManageAccountAndReconnect()
+
+        assertNotice("reconnected", null)
+        assertTrue("The internal session header must contain only the stable session handle",
+            internalSessionHeader.get() == "session-1")
+        assertReconnectRequest(requests.single(), originalToken)
+    }
+
+    @Test
+    fun sessionExpiryWhileSendingReconnectReportsUnauthorised() {
+        beforeReconnectGuard = { SuperTokensSessionBridge.clearLocalSession(context) }
+
+        openManageAccountAndReconnect()
+
+        assertNotice("reconnect-failed", "UNAUTHORISED")
+        assertTrue(requests.isEmpty())
+        assertEquals(listOf(RowndEventType.SignInMethodReconnectFailed), reconnectEvents())
+    }
+
+    private fun useGoogleConfig(google: GoogleSignInMethod) {
+        val config = rownd.state.value.appConfig.config
+        rownd.stateRepo.getStore().dispatch(StateAction.SetAppConfig(AppConfigState(config = config.copy(
+            hub = config.hub.copy(auth = config.hub.auth.copy(signInMethods = config.hub.auth.signInMethods.copy(google = google))),
+        ))))
+        rownd.signInWithGoogle.getReconnectIdToken = defaultProof
+    }
+
+    private fun assertProviderUnavailable() {
+        val credentialRequests = AtomicInteger()
+        rownd.signInWithGoogle.requestReconnectCredential = { _, _ ->
+            credentialRequests.incrementAndGet()
+            error("Must not open a picker without Google config")
+        }
+        openManageAccountAndReconnect()
+
+        assertNotice("reconnect-failed", "SIGN_IN_METHOD_PROVIDER_UNAVAILABLE")
+        assertEquals(0, credentialRequests.get())
+        assertTrue(requests.isEmpty())
+    }
+
+    private fun openManageAccountAndReconnect() = openManageAccount {
+        view.rowndJavascriptInterface.postSecureMessage(RECONNECT)
+    }
+
+    private fun triggerReconnect() = instrumentation.runOnMainSync {
+        view.rowndJavascriptInterface.postSecureMessage(RECONNECT)
+    }
+
+    private fun openManageAccount(onViewReady: () -> Unit) {
         scenario = ActivityScenario.launch(NewIntentTestActivity::class.java).also {
             it.onActivity { activity ->
                 view = RowndWebView(activity, null).apply {
@@ -243,7 +413,11 @@ class GoogleReconnectInstrumentedTest {
                         override fun onPageFinished(webView: WebView, url: String) {
                             rowndWebViewClient.onPageFinished(webView, url)
                             rowndWebViewClient.onHubLoaded()
-                            rowndWebViewClient.onHubAuthentication()
+                            if (documentAccessToken != null) {
+                                rowndWebViewClient.onHubAuthentication()
+                            } else {
+                                readyWithoutAuthentication.compareAndSet(null, !hasPendingTargetPageRequest())
+                            }
                         }
 
                         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
@@ -255,7 +429,7 @@ class GoogleReconnectInstrumentedTest {
                     }
                 }
                 activity.setContentView(view)
-                view.rowndJavascriptInterface.postSecureMessage(RECONNECT)
+                onViewReady()
             }
         }
     }
@@ -267,7 +441,7 @@ class GoogleReconnectInstrumentedTest {
             instrumentation.runOnMainSync {
                 view.evaluateJavascript("window.reconnectNotice || null") { result.set(it) }
             }
-            result.get()?.startsWith("{") == true
+            result.get()?.contains("\"sign_in_method_notice\"") == true
         })
         val notice = JSONObject(result.get())
         val outcome = "ManageAccount notice $notice after ${requests.map { it.url.encodedPath }}"
