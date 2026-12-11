@@ -1,5 +1,18 @@
 
 
+## [0.2.1](https://github.com/supertokens/supertokens-rownd-android/compare/v0.2.0...v0.2.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **android:** handle derived Google user type and missing failure reasons ([079655a](https://github.com/supertokens/supertokens-rownd-android/commit/079655a4692526e7954c6f3c183bbb1b3d75e76c))
+* **android:** link native Google sign-in only on explicit connect ([3a4bddc](https://github.com/supertokens/supertokens-rownd-android/commit/3a4bddc9c899aa72702a169a736d431201d24fc2))
+* **android:** reject new Google sessions before email-change adoption ([a392bad](https://github.com/supertokens/supertokens-rownd-android/commit/a392badfb9443e2f13646995c39944ddacad85c4))
+* **android:** separate Hub error providers from sign-in launch hints ([2ee2e03](https://github.com/supertokens/supertokens-rownd-android/commit/2ee2e03722c6e13635f63ae73d91477695dae379))
+* detect anonymous Google upgrades before profile load ([3f602b1](https://github.com/supertokens/supertokens-rownd-android/commit/3f602b1f91862a5bb16b97edc7ac47e0bcf3c699))
+* don't crash the host app when the system WebView is unavailable ([060ad43](https://github.com/supertokens/supertokens-rownd-android/commit/060ad4348051207015eb86c2289c17bd4ad81f29))
+* require native Google session adoption and explicit linking ([6673c18](https://github.com/supertokens/supertokens-rownd-android/commit/6673c18df11be8e94e42b7e42adba1cba41da781))
+
 # [0.2.0](https://github.com/supertokens/supertokens-rownd-android/compare/v0.1.21...v0.2.0) (2026-12-04)
 
 
