@@ -44,14 +44,16 @@ class RowndConfigSerializationInstrumentedTest {
     }
 
     @Test
-    fun hubConfigAdvertisesCompactLinksWithoutChangingTheSerializedConfig() {
+    fun hubConfigAdvertisesCapabilitiesWithoutChangingTheSerializedConfig() {
         val rowndConfig = RowndConfig(apiUrl = "https://api.example.com", appleIdCallbackUrl = "https://api.example.com/apple")
         val serialized = Json.parseToJsonElement(json.encodeToString(RowndConfig.serializer(), rowndConfig)).jsonObject
         val hubConfig = Json.parseToJsonElement(rowndConfig.hubConfigJson()).jsonObject
 
         assertEquals(JsonArray(listOf(JsonPrimitive("compact"))), hubConfig["linkCapabilities"])
+        assertEquals(JsonArray(listOf(JsonPrimitive("google_reconnect"))), hubConfig["native_capabilities"])
         assertFalse(serialized.containsKey("linkCapabilities"))
-        assertEquals(serialized, hubConfig - "linkCapabilities")
+        assertFalse(serialized.containsKey("native_capabilities"))
+        assertEquals(serialized, hubConfig - setOf("linkCapabilities", "native_capabilities"))
     }
 
     @Test

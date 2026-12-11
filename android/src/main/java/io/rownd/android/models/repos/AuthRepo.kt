@@ -10,6 +10,7 @@ import io.ktor.client.request.post
 import io.ktor.client.request.preparePost
 import io.ktor.client.request.headers
 import io.ktor.client.request.setBody
+import io.ktor.http.encodeURLPathPart
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.HttpStatement
 import io.ktor.http.HttpHeaders
@@ -21,12 +22,18 @@ import io.rownd.android.models.network.SignInUpResponse
 import io.rownd.android.models.network.SignOutRequestBody
 import io.rownd.android.models.network.SignOutResponse
 import io.rownd.android.util.AuthenticatedApiClient
+import io.rownd.android.util.GoogleSignInUpBody
 import io.rownd.android.util.LegacyMigrationApiClient
+import io.rownd.android.util.RECONNECT_ACCOUNT_CHANGED
+import io.rownd.android.util.RECONNECT_UNAUTHORISED
+import io.rownd.android.util.ReconnectMarker
 import io.rownd.android.util.RowndContext
 import io.rownd.android.util.RowndException
 import io.rownd.android.util.SignInUpRefusedException
 import io.rownd.android.util.SuperTokensSessionBridge
+import io.rownd.android.util.exchangeGoogleCredential
 import io.rownd.android.util.shouldLinkThirdPartyToSession
+import io.rownd.android.util.verifyGoogleReconnect
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
@@ -38,7 +45,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
 import java.util.Date
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -319,10 +325,22 @@ class AuthRepo @Inject constructor() {
             ?: throw RowndException("No application context available"),
         emailChangeSignIn: Boolean = false,
         purpose: String? = null,
+        reconnect: ReconnectMarker? = null,
         isCurrent: () -> Boolean = { true },
     ): SignInUpResponse {
         val state = stateRepo.state.value
         val previousToken = SuperTokensSessionBridge.storedAccessToken(context)
+        val reconnectSession = reconnect?.let {
+            check(!emailChangeSignIn)
+            val session = SuperTokensSessionBridge.sessionIdentity(previousToken)
+                ?: throw SignInUpRefusedException(RECONNECT_UNAUTHORISED, null)
+            if (session.userId != reconnect.expectedUserId) {
+                throw SignInUpRefusedException("SIGN_IN_UP_NOT_ALLOWED", RECONNECT_ACCOUNT_CHANGED)
+            }
+            if (session.tenantId.isNullOrBlank()) throw SignInUpRefusedException(RECONNECT_UNAUTHORISED, null)
+            session
+        }
+        val reconnectTenant = reconnectSession?.tenantId
         val shouldLink = shouldLinkThirdPartyToSession(purpose, emailChangeSignIn)
         val st = state.appConfig.config.supertokens
         val apiDomain = st.appInfo.apiDomain
@@ -331,6 +349,11 @@ class AuthRepo @Inject constructor() {
         val signinUpUrl = buildString {
             append(apiDomain)
             append(apiBasePath)
+            // The SDK resolves the provider in the URL tenant before it reads the session.
+            reconnectTenant?.takeUnless { it == "public" }?.let {
+                append("/")
+                append(it.encodeURLPathPart())
+            }
             append("/signinup")
             rowndContext.config.appVariantId?.takeIf { it.isNotEmpty() }?.let {
                 append("?app_variant_id=")
@@ -341,17 +364,18 @@ class AuthRepo @Inject constructor() {
             return exchangeEmailChangeGoogleIdToken(idToken, context, signinUpUrl, "$apiDomain$apiBasePath/signout", isCurrent)
         }
         if (!isCurrent()) throw CancellationException("Sign-in presentation was superseded")
-        val response = authenticatedApiClient.client.post(signinUpUrl) {
-            headers {
-                append("rid", "thirdparty")
-                append("fdi-version", "3.1")
+        val response = authenticatedApiClient.client.exchangeGoogleCredential(
+            signinUpUrl, idToken, shouldLink, reconnect, reconnectSession?.handle,
+        )
+
+        if (reconnect != null && reconnectTenant != null) {
+            response.verifyGoogleReconnect(reconnect, reconnectTenant)
+            if (!SuperTokensSessionBridge.sameSession(previousToken, SuperTokensSessionBridge.storedAccessToken(context))) {
+                throw SignInUpRefusedException("SIGN_IN_UP_NOT_ALLOWED", RECONNECT_ACCOUNT_CHANGED)
             }
-            setBody(GoogleSignInUpBody(
-                thirdPartyId = "google",
-                oAuthTokens = mapOf("id_token" to idToken),
-                shouldTryLinkingWithSessionUser = shouldLink,
-            ))
-        }.body<SignInUpResponse>()
+            if (!isCurrent()) throw CancellationException("Reconnect presentation was superseded")
+            return response
+        }
 
         if (response.status != "OK") throw SignInUpRefusedException(response.status, response.reason)
         if (!isCurrent()) throw CancellationException("Sign-in presentation was superseded")
@@ -487,11 +511,4 @@ class AuthRepo @Inject constructor() {
         }.body()
     }
 
-    @Serializable
-    private data class GoogleSignInUpBody(
-        val thirdPartyId: String,
-        val oAuthTokens: Map<String, String>,
-        val intent: String? = null,
-        val shouldTryLinkingWithSessionUser: Boolean,
-    )
 }

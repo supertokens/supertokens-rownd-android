@@ -115,10 +115,12 @@ data class RowndConfig(
      */
     internal fun hubConfigJson(): String {
         val config = json.encodeToJsonElement(serializer(), this).jsonObject
-        if (effectiveHubApiInfo() == null) return config.toString()
-
-        val linkCapabilities = JsonArray(SUPPORTED_LINK_CAPABILITIES.map(::JsonPrimitive))
-        return json.encodeToString(JsonObject.serializer(), JsonObject(config + ("linkCapabilities" to linkCapabilities)))
+        val launchOptions = config.toMutableMap()
+        launchOptions["native_capabilities"] = JsonArray(listOf(JsonPrimitive("google_reconnect")))
+        if (effectiveHubApiInfo() != null) {
+            launchOptions["linkCapabilities"] = JsonArray(SUPPORTED_LINK_CAPABILITIES.map(::JsonPrimitive))
+        }
+        return JsonObject(launchOptions).toString()
     }
 
     internal fun hubScriptQueryParams(): List<Pair<String, String>> {

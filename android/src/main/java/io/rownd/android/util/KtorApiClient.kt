@@ -51,6 +51,7 @@ open class KtorApiClient(
                         header.equals("Set-Cookie", ignoreCase = true) ||
                         header.equals("st-access-token", ignoreCase = true) ||
                         header.equals("st-refresh-token", ignoreCase = true) ||
+                        header.equals(RECONNECT_SESSION_HEADER, ignoreCase = true) ||
                         header.equals("front-token", ignoreCase = true) ||
                         header.equals("anti-csrf", ignoreCase = true)
                 }

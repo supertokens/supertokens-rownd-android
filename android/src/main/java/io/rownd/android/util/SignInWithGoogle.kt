@@ -3,6 +3,7 @@ package io.rownd.android.util
 import android.accounts.Account
 import android.accounts.AccountManager
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
@@ -12,6 +13,7 @@ import androidx.activity.result.ActivityResultCaller
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.Credential
 import androidx.credentials.CredentialManager
 import androidx.credentials.CredentialOption
 import androidx.credentials.CustomCredential
@@ -46,6 +48,8 @@ import io.rownd.android.models.repos.AuthRepo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.util.UUID
 import javax.inject.Inject
@@ -70,6 +74,32 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
 
     internal var rememberedRequestSignIn: (() -> Unit)? = null
     internal var showSignIn: (RowndSignInJsOptions) -> Unit = { Rownd.requestSignIn(it) }
+
+    internal var requestReconnectCredential: suspend (Activity, GetCredentialRequest) -> Credential = { activity, request ->
+        CredentialManager.create(activity).getCredential(activity, request).credential
+    }
+
+    internal var getReconnectIdToken: suspend () -> String = {
+        val clientId = getGoogleConfig()?.takeIf { it.enabled }?.clientId?.takeUnless(String::isBlank)
+            ?: throw SignInUpRefusedException("SIGN_IN_UP_NOT_ALLOWED", RECONNECT_PROVIDER_UNAVAILABLE)
+        val activity = rowndContext.client?.appHandleWrapper?.activity?.get()
+            ?: throw RowndException("No activity available for Google reconnect")
+        suspend fun request(option: CredentialOption) = requestReconnectCredential(
+            activity, GetCredentialRequest.Builder().addCredentialOption(option).build(),
+        )
+        val credential = try {
+            request(GetGoogleIdOption.Builder().setServerClientId(clientId)
+                .setFilterByAuthorizedAccounts(false)
+                .setAutoSelectEnabled(false)
+                .setNonce(UUID.randomUUID().toString())
+                .build())
+        } catch (error: GetCredentialException) {
+            if (error.type != android.credentials.GetCredentialException.TYPE_NO_CREDENTIAL) throw error
+            request(GetSignInWithGoogleOption.Builder(clientId).setNonce(UUID.randomUUID().toString()).build())
+        } as? CustomCredential
+        check(credential?.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)
+        GoogleIdTokenCredential.createFrom(credential.data).idToken
+    }
 
     @Inject
     lateinit var authRepo: AuthRepo
@@ -225,6 +255,50 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
                     handleSignInWithGoogleFailure(e, signInRequest, wasUserInitiated)
                 }
             }
+        }
+    }
+
+    internal suspend fun reconnect(
+        marker: ReconnectMarker?,
+        documentToken: String,
+        context: Context,
+        isCurrent: () -> Boolean,
+    ): ReconnectNotice? {
+        if (marker == null) return ReconnectNotice.from(RECONNECT_INVALID_REQUEST)
+
+        fun sessionProblem(): String? {
+            val token = SuperTokensSessionBridge.storedAccessToken(context)
+            val session = SuperTokensSessionBridge.sessionIdentity(token)
+                ?: return RECONNECT_UNAUTHORISED
+            if (SuperTokensSessionBridge.getRefreshToken(context).isNullOrBlank()) return RECONNECT_UNAUTHORISED
+            return RECONNECT_ACCOUNT_CHANGED.takeUnless {
+                session.userId == marker.expectedUserId && SuperTokensSessionBridge.sameSession(documentToken, token)
+            }
+        }
+        return try {
+            sessionProblem()?.let { return ReconnectNotice.from(it) }
+            val token = getReconnectIdToken()
+            if (!isCurrent()) throw CancellationException("Reconnect presentation was superseded")
+            sessionProblem()?.let { return ReconnectNotice.from(it) }
+            authRepo.exchangeGoogleIdToken(token, context, reconnect = marker, isCurrent = {
+                isCurrent() && sessionProblem() == null
+            })
+            rowndContext.client?.userRepo?.loadUserAsync {
+                SuperTokensSessionBridge.sameSession(documentToken, SuperTokensSessionBridge.storedAccessToken(context))
+            }
+            ReconnectNotice.from(null)
+        } catch (_: GetCredentialCancellationException) {
+            null
+        } catch (error: SignInUpRefusedException) {
+            ReconnectNotice.from(sessionProblem() ?: error.reason ?: error.status)
+        } catch (error: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            val reason = sessionProblem()
+            if (!isCurrent() || reason == null) throw error
+            ReconnectNotice.from(reason)
+        } catch (error: Exception) {
+            Log.w("Rownd.Google", "Google reconnect failed: ${error.javaClass.simpleName}")
+            ReconnectNotice.from(sessionProblem() ?: "GENERAL_ERROR")
         }
     }
 
