@@ -23,6 +23,7 @@ class JwtGenerator {
         expires: Date? = Date.from(Instant.now().plusSeconds(120)),
         appUserId: String? = null,
         sessionHandle: String? = null,
+        authLevel: String? = null,
     ): String {
         val header = JWSHeader.Builder(JWSAlgorithm.EdDSA)
             .type(JOSEObjectType.JWT)
@@ -38,6 +39,7 @@ class JwtGenerator {
 
         appUserId?.let { payload.claim("app_user_id", it) }
         sessionHandle?.let { payload.claim("sessionHandle", it) }
+        authLevel?.let { payload.claim("https://auth.rownd.io/auth_level", it) }
 
         val signedJwt = SignedJWT(header, payload.build())
         signedJwt.sign(Ed25519Signer(key))

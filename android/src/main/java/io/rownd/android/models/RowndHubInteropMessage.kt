@@ -162,6 +162,7 @@ data class TriggerSignInWithGooglePayload(
     @SerialName("intent")
     var intent: RowndSignInIntent? = null,
     var hint: String? = null,
+    var purpose: String? = null,
 )
 
 @Serializable

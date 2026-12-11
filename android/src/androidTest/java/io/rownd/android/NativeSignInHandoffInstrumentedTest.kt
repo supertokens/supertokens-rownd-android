@@ -53,6 +53,7 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.delay
+import org.json.JSONObject
 
 @RunWith(AndroidJUnit4::class)
 class NativeSignInHandoffInstrumentedTest {
@@ -886,17 +887,78 @@ class NativeSignInHandoffInstrumentedTest {
         onMain {
             source.rowndJavascriptInterface.startNativeGoogleSignIn = {
                 starts++
+                assertEquals("connect_account", it?.purpose)
                 source.rowndJavascriptInterface.postSecureMessage(SIGN_IN)
                 source.rowndJavascriptInterface.postSecureMessage(GOOGLE)
                 assertEquals(null, source.nativeSignInHandoff)
             }
-            source.rowndJavascriptInterface.postSecureMessage(GOOGLE)
+            source.rowndJavascriptInterface.postSecureMessage(
+                """{"type":"trigger_sign_in_with_google","payload":{"purpose":"connect_account"}}""",
+            )
             assertEquals(1, starts)
             assertTrue(source.isDestroyed)
             source.rowndJavascriptInterface.postSecureMessage(SIGN_IN)
         }
         awaitCondition { scenario!!.state == Lifecycle.State.DESTROYED }
         assertEquals(1, starts)
+    }
+
+    @Test
+    fun nativeGoogleErrorOptionsReachHubRequestSignIn() {
+        val source = currentWebView()!!
+        onMain {
+            source.loadNewPage(HubPageSelector.SignIn, RowndSignInJsOptions(
+                loginStep = RowndSignInLoginStep.Error,
+                signInType = RowndSignInType.Google,
+                errorMessage = "SIGN_IN_METHOD_DISCONNECTED",
+                errorKind = "disconnected-method",
+            ))
+        }
+        awaitCondition {
+            evaluate(source, "window.signInOptions?.error_kind") == "\"disconnected-method\""
+        }
+        assertEquals("\"error\"", evaluate(source, "window.signInOptions?.login_step"))
+        assertEquals("\"undefined\"", evaluate(source, "typeof window.signInOptions?.method"))
+        assertEquals("\"google\"", evaluate(source, "window.signInOptions?.sign_in_type"))
+    }
+
+    @Test
+    fun emailChangeGoogleCancellationDoesNotRelaunchGoogle() {
+        val options = emailChangeGoogleFailureOptions(null, null)
+
+        assertEquals("init", options.getString("login_step"))
+        assertFalse("Cancellation must omit method", options.has("method"))
+        assertFalse(options.has("sign_in_type"))
+    }
+
+    @Test
+    fun emailChangeGoogleRefusalIdentifiesProviderWithoutRelaunchingGoogle() {
+        val options = emailChangeGoogleFailureOptions("SIGN_IN_METHOD_DISCONNECTED", "disconnected-method")
+
+        assertEquals("error", options.getString("login_step"))
+        assertFalse("Refusal must omit method", options.has("method"))
+        assertEquals("google", options.getString("sign_in_type"))
+        assertEquals("SIGN_IN_METHOD_DISCONNECTED", options.getString("error_message"))
+        assertEquals("disconnected-method", options.getString("error_kind"))
+    }
+
+    private fun emailChangeGoogleFailureOptions(message: String?, errorKind: String?): JSONObject {
+        val signIn = currentWebView()!!
+        val descriptor = EmailChangeDescriptor(2, "email-request-123456", EmailChangeDescriptor.LocalDraft(
+            "owner", "public", "config", EmailChangeDescriptor.Changes("destination@example.test")), System.currentTimeMillis() + 60_000)
+        val options = AtomicReference<JSONObject>()
+        onMain {
+            signIn.targetPage = HubPageSelector.SignIn
+            signIn.configureEmailChange(descriptor, resume = false)
+            signIn.emailChangeIsCurrent = { true }
+            signIn.rowndJavascriptInterface.startEmailChangeGoogleSignIn = { isCurrent, _, failed ->
+                assertTrue(isCurrent())
+                failed(message, errorKind)
+                options.set(JSONObject(signIn.jsFunctionArgsAsJson))
+            }
+            signIn.rowndJavascriptInterface.postSecureMessage(GOOGLE)
+        }
+        return requireNotNull(options.get()) { "Email-change Google failure callback did not run" }
     }
 
     @Test
@@ -979,7 +1041,10 @@ class NativeSignInHandoffInstrumentedTest {
         private const val GOOGLE = """{"type":"trigger_sign_in_with_google"}"""
         private const val DOCUMENT = """<html><head><script>
             window.capabilityAtDocumentStart = window.__rowndNativeSignInHandoff === true;
-            window.rownd = {requestSignIn: function() {}, user: {manageAccount: function() {}}};
+            window.rownd = {
+                requestSignIn: function(options) { window.signInOptions = options; },
+                user: {manageAccount: function() {}}
+            };
         </script></head><body>Manage Account</body></html>"""
     }
 }

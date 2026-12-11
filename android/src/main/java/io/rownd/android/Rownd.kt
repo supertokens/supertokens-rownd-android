@@ -55,6 +55,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
@@ -327,13 +329,13 @@ class RowndClient(
             RowndSignInHint.Guest -> {
                 displayHub(
                     HubPageSelector.SignIn,
-                    jsFnOptions = RowndSignInJsOptions(signInType = RowndSignInType.Anonymous)
+                    jsFnOptions = RowndSignInJsOptions(method = RowndSignInType.Anonymous)
                 )
             }
             RowndSignInHint.Apple -> {
                 displayHub(
                     HubPageSelector.SignIn,
-                    jsFnOptions = RowndSignInJsOptions(signInType = RowndSignInType.Apple)
+                    jsFnOptions = RowndSignInJsOptions(method = RowndSignInType.Apple)
                 )
             }
         }
@@ -633,6 +635,7 @@ data class RowndSignInOptions(
     }
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 internal data class RowndSignInJsOptions(
     @SerialName("post_login_redirect")
@@ -645,17 +648,29 @@ internal data class RowndSignInJsOptions(
     var userType: RowndSignInUserType? = null,
     @SerialName("app_variant_user_type")
     var appVariantUserType: RowndSignInUserType? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("method")
+    var method: RowndSignInType? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("sign_in_type")
     var signInType: RowndSignInType? = null,
     @SerialName("request_id")
     var challengeId: String? = null,
     @SerialName("identifier")
     var userIdentifier: String? = null,
     @SerialName("error_message")
-    var errorMessage: String? = null
+    var errorMessage: String? = null,
+    @SerialName("error_kind")
+    var errorKind: String? = null,
 ) : RowndSignInOptionsBase() {
     override fun toJsonString(): String {
-        return json.encodeToString(serializer(), this)
+        val errorProvider = signInType.takeIf {
+            loginStep == RowndSignInLoginStep.Error && (it == RowndSignInType.Google || it == RowndSignInType.Apple)
+        }
+        return json.encodeToString(serializer(), copy(
+            method = method.takeIf { loginStep == null },
+            signInType = errorProvider,
+        ))
     }
 }
 

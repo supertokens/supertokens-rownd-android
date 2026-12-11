@@ -43,6 +43,7 @@ import io.rownd.android.RowndSignInUserType
 import io.rownd.android.models.domain.GoogleSignInMethod
 import io.rownd.android.models.network.SignInUpResponse
 import io.rownd.android.models.repos.AuthRepo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -55,12 +56,20 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
     private var isDisplayingOneTap = false
     private var userRequestedGoogleSignIn = false
     private var googleSignInIntent: RowndSignInIntent? = null
+    private var legacyRequest: GoogleSignInRequest? = null
+
+    private data class GoogleSignInRequest(
+        val intent: RowndSignInIntent?,
+        val purpose: String?,
+        val isCurrent: () -> Boolean,
+    )
 
     private val SIGN_IN_WITH_GOOGLE_NOT_ENABLED = "Sign-in with Google is not enabled."
 
     private var currentSpan: Span? = null
 
     internal var rememberedRequestSignIn: (() -> Unit)? = null
+    internal var showSignIn: (RowndSignInJsOptions) -> Unit = { Rownd.requestSignIn(it) }
 
     @Inject
     lateinit var authRepo: AuthRepo
@@ -105,11 +114,17 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
     internal fun signIn(
         intent: RowndSignInIntent?,
         hint: String?,
-        wasUserInitiated: Boolean? = true
+        wasUserInitiated: Boolean? = true,
+        purpose: String? = null,
     ) {
-        rowndContext.client?.emailChangeContinuation?.clear()
-        rowndContext.client?.signInHandoffRevision?.incrementAndGet()
-        val tracer = rowndContext.telemetry?.getTracer()
+        val client = rowndContext.client
+        client?.emailChangeContinuation?.clear()
+        val revision = client?.signInHandoffRevision?.incrementAndGet()
+        val signOutGeneration = SuperTokensSessionBridge.currentSignOutGeneration()
+        val signInRequest = GoogleSignInRequest(intent, purpose) {
+            revision == client?.signInHandoffRevision?.get() &&
+                signOutGeneration == SuperTokensSessionBridge.currentSignOutGeneration()
+        }
         val span = rowndContext.telemetry?.startSpan("signInWithGoogle")
         currentSpan = span
         span?.setAttribute("wasUserInitiated", wasUserInitiated.toString())
@@ -169,7 +184,7 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
                     request = request,
                     context = activity,
                 )
-                handleSignInWithGoogle(result)
+                handleSignInWithGoogle(result, signInRequest)
             } catch (e: GetCredentialException) {
                 // Bail out if the user canceled the request
                 if (e.type == android.credentials.GetCredentialException.TYPE_USER_CANCELED) {
@@ -203,17 +218,21 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
                         request = request,
                         context = activity,
                     )
-                    handleSignInWithGoogle(result)
+                    handleSignInWithGoogle(result, signInRequest)
                 } catch (e: GetCredentialException) {
-                    handleSignInWithGoogleFailure(e, wasUserInitiated)
+                    handleSignInWithGoogleFailure(e, signInRequest, wasUserInitiated)
                 } catch (e: GetCredentialProviderConfigurationException) {
-                    handleSignInWithGoogleFailure(e, wasUserInitiated)
+                    handleSignInWithGoogleFailure(e, signInRequest, wasUserInitiated)
                 }
             }
         }
     }
 
-    internal fun signInForEmailChange(isCurrent: () -> Boolean, completed: () -> Boolean, failed: (String?) -> Unit) {
+    internal fun signInForEmailChange(
+        isCurrent: () -> Boolean,
+        completed: () -> Boolean,
+        failed: (message: String?, errorKind: String?) -> Unit,
+    ) {
         val clientId = getGoogleConfig()?.takeIf { it.enabled }?.clientId?.takeIf { it.isNotBlank() } ?: return
         val activity = rowndContext.client?.appHandleWrapper?.activity?.get() ?: return
         val signOutGeneration = SuperTokensSessionBridge.currentSignOutGeneration()
@@ -231,12 +250,17 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
                 if (credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) return@launch
                 val token = GoogleIdTokenCredential.createFrom(credential.data).idToken
                 if (!completeEmailChangeGoogleSignIn(token, ::ownsRequest, completed) && ownsRequest()) {
-                    failed("Sign in to an existing account to continue this email change")
+                    failed("Sign in to an existing account to continue this email change", null)
+                }
+            } catch (error: SignInUpRefusedException) {
+                if (ownsRequest()) {
+                    emitSignInFailed(error.reason, status = error.status)
+                    failed(error.reason ?: error.status, thirdPartySignInErrorKind(error.reason))
                 }
             } catch (error: Exception) {
                 if (ownsRequest()) {
                     emitSignInFailed(error.message)
-                    failed(if (error is GetCredentialCancellationException) null else "Unable to sign in. Please try again.")
+                    failed(if (error is GetCredentialCancellationException) null else "Unable to sign in. Please try again.", null)
                 }
             }
         }
@@ -245,10 +269,10 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
     internal suspend fun completeEmailChangeGoogleSignIn(idToken: String, isCurrent: () -> Boolean, completed: () -> Boolean): Boolean {
         if (!isCurrent()) return false
         val signOutGeneration = SuperTokensSessionBridge.currentSignOutGeneration()
-        val response = authRepo.exchangeGoogleIdToken(idToken, RowndSignInIntent.SignIn,
-            emailChangeSignIn = true, isCurrent = isCurrent)
+        val response = authRepo.exchangeGoogleIdToken(idToken, emailChangeSignIn = true, isCurrent = isCurrent)
         if (!isCurrent() || signOutGeneration != SuperTokensSessionBridge.currentSignOutGeneration()) return false
-        if (response.rownd?.userType == RowndSignInUserType.NewUser) {
+        val userType = response.userType
+        if (userType == RowndSignInUserType.NewUser) {
             emitSignInFailed("Sign in to an existing account to continue this email change")
             return false
         }
@@ -263,12 +287,12 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
         if (accepted) rowndContext.eventEmitter?.emit(RowndEvent(
             event = RowndEventType.SignInCompleted,
             data = signInCompletedEventData(method = RowndSignInType.Google,
-                userType = response.rownd?.userType, appVariantUserType = response.rownd?.appVariantUserType),
+                userType = userType, appVariantUserType = response.rownd?.appVariantUserType),
         ))
         return accepted
     }
 
-    private suspend fun handleSignInWithGoogle(result: GetCredentialResponse) {
+    private suspend fun handleSignInWithGoogle(result: GetCredentialResponse, request: GoogleSignInRequest) {
         when (val credential = result.credential) {
             is CustomCredential -> {
                 if (credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
@@ -276,22 +300,9 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
                         val googleIdTokenCredential =
                             GoogleIdTokenCredential.createFrom(credential.data)
 
-                        val signInUpResp =
-                            exchangeGoogleTokenForRowndToken(googleIdTokenCredential.idToken)
-
-                        emitSignInResult(signInUpResp)
+                        completeGoogleSignIn(googleIdTokenCredential.idToken, request.intent, request.purpose, request.isCurrent)
                     } catch (e: GoogleIdTokenParsingException) {
                         Log.e("Rownd", "Received an invalid google id token response", e)
-                        currentSpan?.setStatus(StatusCode.ERROR, e.message ?: "Unknown error")
-                        endSpan()
-                    } catch (e: ApiException) {
-                        Log.w("Rownd", "Google sign-in failed: code=" + e.statusCode)
-                        emitSignInFailed(e.message)
-                        currentSpan?.setStatus(StatusCode.ERROR, e.message ?: "Unknown error")
-                        endSpan()
-                    } catch (e: Exception) {
-                        Log.e("Rownd", "Google sign-in exchange failed", e)
-                        emitSignInFailed(e.message)
                         currentSpan?.setStatus(StatusCode.ERROR, e.message ?: "Unknown error")
                         endSpan()
                     }
@@ -311,20 +322,60 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
         }
     }
 
-    private fun emitSignInResult(resp: SignInUpResponse) {
-        if (resp.rownd?.userType === RowndSignInUserType.NewUser && googleSignInIntent === RowndSignInIntent.SignIn) {
-            Rownd.requestSignIn(
+    internal suspend fun completeGoogleSignIn(
+        idToken: String,
+        intent: RowndSignInIntent?,
+        purpose: String?,
+        isCurrent: () -> Boolean,
+    ) {
+        val response = try {
+            authRepo.exchangeGoogleIdToken(idToken, purpose = purpose, isCurrent = isCurrent)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isCurrent()) return
+            finishOneTap()
+            val refusal = e as? SignInUpRefusedException
+            Log.w("Rownd", "Google sign-in exchange failed", e)
+            emitSignInFailed(if (refusal == null) e.message else refusal.reason, status = refusal?.status)
+            showSignIn(RowndSignInJsOptions(
+                intent = intent,
+                loginStep = RowndSignInLoginStep.Error,
+                signInType = RowndSignInType.Google,
+                errorMessage = if (refusal == null) "Unable to sign in. Please try again." else refusal.reason ?: refusal.status,
+                errorKind = thirdPartySignInErrorKind(refusal?.reason),
+            ))
+            currentSpan?.setStatus(StatusCode.ERROR, "Google sign-in exchange failed")
+            endSpan()
+            return
+        }
+        if (!isCurrent()) return
+        finishOneTap()
+        emitSignInResult(response, intent)
+    }
+
+    private fun finishOneTap() {
+        if (isDisplayingOneTap) {
+            hasDisplayedOneTap = true
+            isDisplayingOneTap = false
+            rememberedRequestSignIn = null
+        }
+    }
+
+    private fun emitSignInResult(resp: SignInUpResponse, intent: RowndSignInIntent?) {
+        if (resp.rownd?.userType === RowndSignInUserType.NewUser && intent === RowndSignInIntent.SignIn) {
+            showSignIn(
                 RowndSignInJsOptions(
-                    intent = googleSignInIntent,
+                    intent = intent,
                     loginStep = RowndSignInLoginStep.NoAccount,
                 )
             )
         } else {
-            Rownd.requestSignIn(
+            showSignIn(
                 RowndSignInJsOptions(
-                    intent = googleSignInIntent,
+                    intent = intent,
                     loginStep = RowndSignInLoginStep.Success,
-                    userType = resp.rownd?.userType,
+                    userType = resp.userType,
                     appVariantUserType = resp.rownd?.appVariantUserType,
                 )
             )
@@ -332,7 +383,7 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
                 event = RowndEventType.SignInCompleted,
                 data = signInCompletedEventData(
                     method = RowndSignInType.Google,
-                    userType = resp.rownd?.userType,
+                    userType = resp.userType,
                     appVariantUserType = resp.rownd?.appVariantUserType,
                 )
             ))
@@ -341,7 +392,8 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
         endSpan()
     }
 
-    private fun handleSignInWithGoogleFailure(e: Exception, wasUserInitiated: Boolean? = true) {
+    private fun handleSignInWithGoogleFailure(e: Exception, request: GoogleSignInRequest, wasUserInitiated: Boolean?) {
+        if (!request.isCurrent()) return
         Log.w("Rownd", "Google sign-in failed or was canceled", e)
 
         // If the user explicitly cancels, don't show any errors
@@ -362,7 +414,10 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
                         activity,
                         googleSignInMethodConfig.clientId
                     )
-                    intentLaunchers[activity.toString()]?.launch(intent)
+                    intentLaunchers[activity.toString()]?.let {
+                        legacyRequest = request
+                        it.launch(intent)
+                    }
                 }
             }
             currentSpan?.addEvent("Fallback to legacy sign-in", Attributes.of(
@@ -455,7 +510,7 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
     internal fun registerIntentLauncher(arc: ActivityResultCaller) {
         intentLaunchers[arc.toString()] =
             arc.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-                CoroutineScope(Dispatchers.IO).launch {
+                CoroutineScope(Dispatchers.Main).launch {
                     handleSignInResultFromIntent(result)
                 }
             }
@@ -482,14 +537,16 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
     }
 
     private suspend fun handleSignInResultFromIntent(result: ActivityResult) {
+        val request = legacyRequest ?: return
+        legacyRequest = null
+        if (!request.isCurrent()) return
         val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
 
         try {
             val account: GoogleSignInAccount = task.getResult(ApiException::class.java)
 
             account.idToken?.let { idToken ->
-                val signInUpResp = exchangeGoogleTokenForRowndToken(idToken)
-                emitSignInResult(signInUpResp)
+                completeGoogleSignIn(idToken, request.intent, request.purpose, request.isCurrent)
                 return
             }
 
@@ -502,21 +559,16 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
             emitSignInFailed(e.message)
             currentSpan?.setStatus(StatusCode.ERROR, e.message ?: "Unknown error")
             endSpan()
-        } catch (e: Exception) {
-            Log.e("Rownd", "Google sign-in exchange failed", e)
-            emitSignInFailed(e.message)
-            currentSpan?.setStatus(StatusCode.ERROR, e.message ?: "Unknown error")
-            endSpan()
         }
     }
 
-    internal fun emitSignInFailed(error: String?) {
+    internal fun emitSignInFailed(error: String?, status: String? = null) {
         rowndContext.eventEmitter?.emit(RowndEvent(
             event = RowndEventType.SignInFailed,
             data = mapOf(
                 "method" to RowndSignInType.Google.value,
-                "error" to error,
-            )
+                "error" to (error ?: status ?: "GENERAL_ERROR"),
+            ) + if (status == null) emptyMap() else mapOf("reason" to status, "message" to error),
         ))
     }
 
@@ -529,10 +581,6 @@ class SignInWithGoogle @Inject constructor(internal val rowndContext: RowndConte
             )
         )
         currentSpan?.setAttribute("was_error_presented_to_user", "true")
-    }
-
-    private suspend fun exchangeGoogleTokenForRowndToken(idToken: String): SignInUpResponse {
-        return authRepo.exchangeGoogleIdToken(idToken, intent = googleSignInIntent)
     }
 
     private fun getGoogleConfig(): GoogleSignInMethod? {

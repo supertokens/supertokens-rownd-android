@@ -4,6 +4,7 @@ import io.rownd.android.RowndSignInUserType
 import io.rownd.android.models.domain.AuthState
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 @Serializable
 data class Auth(
@@ -27,7 +28,17 @@ data class Auth(
 data class SignInUpResponse(
     val status: String,
     val rownd: RowndSignInUpMeta? = null,
-)
+    val reason: String? = null,
+    val createdNewRecipeUser: Boolean? = null,
+    val user: JsonObject? = null,
+) {
+    internal val userType: RowndSignInUserType
+        get() = rownd?.userType ?: if (createdNewRecipeUser == true) {
+            RowndSignInUserType.NewUser
+        } else {
+            RowndSignInUserType.ExistingUser
+        }
+}
 
 @Serializable
 data class RowndSignInUpMeta(
