@@ -25,6 +25,7 @@ import io.rownd.android.RowndSignInLoginStep
 import io.rownd.android.models.EmailChangeDescriptor
 import io.rownd.android.util.SuperTokensSessionBridge
 import io.rownd.android.util.HubSessionStorage
+import io.rownd.android.util.WebViewSupport
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -212,6 +213,12 @@ class RowndBottomSheetActivity : ComponentActivity() {
     }
 
     private fun showSheet(targetPage: HubPageSelector, jsFnOptions: String?, handoff: SignInHandoff? = null) {
+        // The provider can disappear between launch and display (e.g. a WebView update), and
+        // inflating hub_view_layout would then crash inside Compose.
+        if (!WebViewSupport.isAvailable()) {
+            dismiss()
+            return
+        }
         presentationRevision = Rownd.signInHandoffRevision.get()
         persistPresentation(targetPage, jsFnOptions, handoff)
         pendingSheetRequest = null

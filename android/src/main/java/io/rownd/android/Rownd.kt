@@ -41,6 +41,7 @@ import io.rownd.android.util.InvalidRefreshTokenException
 import io.rownd.android.util.NativeEmailVerifier
 import io.rownd.android.util.NativeEmailVerificationApiClient
 import io.rownd.android.util.SuperTokensSessionBridge
+import io.rownd.android.util.WebViewSupport
 import io.rownd.android.util.NoAccessTokenPresentException
 import io.rownd.android.util.NoRefreshTokenPresentException
 import io.rownd.android.util.RowndEvent
@@ -173,7 +174,7 @@ class RowndClient(
 
         // Clear webview cache on startup
         Handler(Looper.getMainLooper()).post {
-            WebView(appHandleWrapper?.app?.get()!!).clearCache(true)
+            WebViewSupport.runGuarded("clear WebView cache") { WebView(appContext).clearCache(true) }
         }
 
         // Webview holder in case of activity restarts during auth
@@ -561,6 +562,11 @@ class RowndClient(
                         displayPendingHubRequest()
                     }
                 }
+                return
+            }
+
+            if (!WebViewSupport.isAvailable()) {
+                pendingHubDisplayRequest = null
                 return
             }
 
