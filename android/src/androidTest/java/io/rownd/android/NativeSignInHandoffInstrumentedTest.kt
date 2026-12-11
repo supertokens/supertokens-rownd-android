@@ -62,6 +62,7 @@ class NativeSignInHandoffInstrumentedTest {
     private var previousLifecycle: AppLifecycleListener? = null
     private lateinit var previousBaseUrl: String
     private var scenario: ActivityScenario<RowndBottomSheetActivity>? = null
+    private var onFixturePageFinished: (String) -> Unit = {}
 
     @Before
     fun setUp() {
@@ -95,6 +96,7 @@ class NativeSignInHandoffInstrumentedTest {
                                     // A tiny fixture can execute inline script before onPageStarted.
                                     webView.evaluateJavascript("rowndAndroidSDK.postMessage('{\"type\":\"hub_loaded\"}')", null)
                                     if (Rownd.state.value.auth.accessToken != null) view.rowndWebViewClient.onHubAuthentication()
+                                    onFixturePageFinished(url)
                                 }
                             }
                         }
@@ -791,8 +793,15 @@ class NativeSignInHandoffInstrumentedTest {
         awaitCondition { evaluate(source, "window.frameBridgePresent") == "true" }
         instrumentation.waitForIdleSync()
         assertFalse(source.isDestroyed)
-        onMain { source.loadDataWithBaseURL("https://untrusted.example", DOCUMENT, "text/html", "UTF-8", "https://untrusted.example") }
-        awaitCondition { evaluate(source, "location.origin") == "\"https://untrusted.example\"" }
+        val untrustedOrigin = "https://untrusted.example"
+        val untrustedUrl = "$untrustedOrigin/fixture"
+        val documentLoaded = CountDownLatch(1)
+        onMain {
+            onFixturePageFinished = { url -> if (url == untrustedUrl) documentLoaded.countDown() }
+            source.loadDataWithBaseURL(untrustedUrl, DOCUMENT, "text/html", "UTF-8", untrustedUrl)
+        }
+        assertTrue("The untrusted document did not finish loading", documentLoaded.await(10, TimeUnit.SECONDS))
+        assertEquals("\"$untrustedOrigin\"", evaluate(source, "location.origin"))
         assertEquals("\"undefined\"", evaluate(source, "typeof window.__rowndNativeSignInHandoff"))
         onMain { source.rowndJavascriptInterface.postSecureMessage(SIGN_IN) }
         assertFalse(source.isDestroyed)

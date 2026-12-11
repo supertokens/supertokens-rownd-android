@@ -163,6 +163,8 @@ data class TriggerSignInWithGooglePayload(
     var intent: RowndSignInIntent? = null,
     var hint: String? = null,
     var purpose: String? = null,
+    @SerialName("method_id") val methodId: String? = null,
+    @SerialName("expected_user_id") val expectedUserId: String? = null,
 )
 
 @Serializable

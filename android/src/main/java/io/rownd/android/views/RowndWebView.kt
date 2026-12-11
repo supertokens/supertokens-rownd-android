@@ -55,6 +55,8 @@ import io.rownd.android.models.TriggerSignInWithGooglePayload
 import io.rownd.android.models.UserDataUpdateMessage
 import io.rownd.android.models.repos.StateAction
 import io.rownd.android.util.Constants
+import io.rownd.android.util.ReconnectMarker
+import io.rownd.android.util.ReconnectNotice
 import io.rownd.android.util.RowndEvent
 import io.rownd.android.util.RowndEventType
 import io.rownd.android.util.SignInCompletedEventDeduper
@@ -68,6 +70,7 @@ import io.rownd.android.views.html.noInternetHTML
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -386,9 +389,10 @@ class RowndWebView(context: Context, attrs: AttributeSet?) : WebView(context, at
         targetPage: HubPageSelector,
         jsFnOptionsAsJson: String?,
         targetUrl: String,
+        accessToken: String? = null,
     ) {
         val requestId = beginTargetPageRequest(targetPage, jsFnOptionsAsJson)
-        setTargetPageRequestUrl(requestId, targetUrl)
+        setTargetPageRequestUrl(requestId, targetUrl, accessToken)
     }
 
     @Synchronized
@@ -684,6 +688,7 @@ class RowndWebViewClient(private val webView: RowndWebView, private val context:
         if (
             webView.secureHubMessagingAvailable &&
             targetPageRequest.targetPage.requiresHubAuthentication() &&
+            (targetPageRequest.accessToken != null || webView.emailChangeDescriptor != null) &&
             hubAuthenticationPageLoadId != finishedPageLoadId
         ) {
             scheduleAuthenticatedTargetFallback(targetPageRequest, finishedPageLoadId, finishedUrl)
@@ -777,7 +782,8 @@ class RowndWebViewClient(private val webView: RowndWebView, private val context:
             HubPageSelector.SignIn, HubPageSelector.Unknown -> "rownd.requestSignIn(${request.jsFunctionArgsAsJson})"
             HubPageSelector.SignOut -> "rownd.signOut({\"show_success\":true})"
             HubPageSelector.QrCode -> "rownd.generateQrCode(${request.jsFunctionArgsAsJson})"
-            HubPageSelector.ManageAccount -> webView.takeEmailChangeResumeScript() + "rownd.user.manageAccount()"
+            HubPageSelector.ManageAccount -> webView.takeEmailChangeResumeScript() +
+                "rownd.user.manageAccount(${request.jsFunctionArgsAsJson.takeUnless { it == RowndWebView.DEFAULT_JS_FN_ARGS }.orEmpty()})"
             HubPageSelector.ConnectAuthenticator -> "rownd.connectAuthenticator(${request.jsFunctionArgsAsJson})"
             HubPageSelector.DeepLink -> null
         }
@@ -840,6 +846,7 @@ class RowndJavascriptInterface constructor(
     private val bridgeScope = CoroutineScope(Dispatchers.IO + bridgeLifecycle)
     private var signInCompletedFallbackJob: Job? = null
     private var emailVerificationJob: Job? = null
+    private var googleReconnectJob: Job? = null
     @Volatile
     private var emailVerificationRequestId: String? = null
     @Volatile
@@ -872,6 +879,34 @@ class RowndJavascriptInterface constructor(
         failed: (String?, String?) -> Unit,
     ) -> Unit = { isCurrent, completed, failed ->
         parentWebView.rowndClient.signInWithGoogle.signInForEmailChange(isCurrent, completed, failed)
+    }
+
+    private fun reconnectGoogle(payload: TriggerSignInWithGooglePayload) {
+        val webView = parentWebView
+        val documentToken = webView.documentAccessToken ?: return
+        if (webView.targetPage != HubPageSelector.ManageAccount || !isDocumentSessionCurrent() ||
+            webView.hasPendingTargetPageRequest() || webView.emailChangeRequestId != null || googleReconnectJob?.isActive == true
+        ) return
+        val client = webView.rowndClient
+        val generation = SuperTokensSessionBridge.currentSignOutGeneration()
+        val revision = client.signInHandoffRevision.get()
+        val page = webView.rowndWebViewClient.currentPageLoadId()
+        fun isCurrent() = !disposed && !webView.isDestroyed && !dismissalInvoked.get() &&
+            revision == client.signInHandoffRevision.get() &&
+            generation == SuperTokensSessionBridge.currentSignOutGeneration() &&
+            webView.targetPage == HubPageSelector.ManageAccount && page == webView.rowndWebViewClient.currentPageLoadId()
+        val marker = ReconnectMarker.from(payload)
+        googleReconnectJob = webView.lifecycleScope.launch(start = CoroutineStart.LAZY) {
+            val context = webView.context.applicationContext
+            val notice = client.signInWithGoogle.reconnect(marker, documentToken, context, ::isCurrent)
+                ?: return@launch
+            if (!isCurrent() || SuperTokensSessionBridge.storesAnotherSession(context, documentToken)) return@launch
+            webView.loadNewPage(HubPageSelector.ManageAccount, json.encodeToString(ReconnectNotice.serializer(), notice))
+            val event = if (notice.reason == null) RowndEventType.SignInMethodReconnected else RowndEventType.SignInMethodReconnectFailed
+            val data = mapOf("provider" to notice.provider, "reason" to notice.reason).filterValues { it != null }
+            client.eventEmitter.emit(RowndEvent(event, data))
+        }
+        googleReconnectJob?.start()
     }
 
     private fun showAuthenticationFailure(messageGeneration: Long, signOutGeneration: Long) {
@@ -938,6 +973,8 @@ class RowndJavascriptInterface constructor(
         disposed = true
         dismissalJob?.cancel()
         dismissalJob = null
+        googleReconnectJob?.cancel()
+        googleReconnectJob = null
         bridgeLifecycle.cancel()
         signInCompletedFallbackJob = null
         invalidateEmailVerificationRequests()
@@ -1216,6 +1253,10 @@ class RowndJavascriptInterface constructor(
 
                 MessageType.triggerSignInWithGoogle -> {
                     val signInWithGoogleMessage = (interopMessage as TriggerSignInWithGoogleMessage).payload
+                    if (signInWithGoogleMessage?.purpose == "reconnect") {
+                        reconnectGoogle(signInWithGoogleMessage)
+                        return
+                    }
                     if (parentWebView.emailChangeRequestId != null && parentWebView.targetPage == HubPageSelector.SignIn) {
                         if (!parentWebView.emailChangeIsCurrent()) return
                         startEmailChangeGoogleSignIn(
