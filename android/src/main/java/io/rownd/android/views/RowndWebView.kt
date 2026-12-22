@@ -512,7 +512,7 @@ class RowndWebViewClient(private val webView: RowndWebView, private val context:
         showErrorPage(error)
     }
 
-    private fun showErrorPage(error: HubLoadError?) {
+    private fun showErrorPage(error: HubLoadError?, httpStatus: Int? = null) {
         webView.lifecycleScope.launch {
             if (webView.isDestroyed || showingLoadError) return@launch
             error?.let { Log.w("Rownd.hub", "Hub load failed: ${it.code}") }
@@ -534,7 +534,7 @@ class RowndWebViewClient(private val webView: RowndWebView, private val context:
                     }
                 }
             }, "rowndAndroidSDKRetry")
-            val html = noInternetHTML(context, error).replace("rowndAndroidSDK", "rowndAndroidSDKRetry")
+            val html = noInternetHTML(context, error, httpStatus).replace("rowndAndroidSDK", "rowndAndroidSDKRetry")
             webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
         }
     }
@@ -757,7 +757,7 @@ class RowndWebViewClient(private val webView: RowndWebView, private val context:
         super.onReceivedHttpError(view, request, errorResponse)
         if (!request.isForMainFrame) return
         Log.w("Rownd.hub", "Hub main-frame HTTP error: ${errorResponse.statusCode}")
-        loadErrorHTML(HubLoadError.HTTP)
+        showErrorPage(HubLoadError.HTTP, httpStatus = errorResponse.statusCode)
     }
 
     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
