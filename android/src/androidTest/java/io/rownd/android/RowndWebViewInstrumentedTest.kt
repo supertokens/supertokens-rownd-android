@@ -385,7 +385,7 @@ class RowndWebViewInstrumentedTest {
         }
         awaitCompletedLoad("HTTP failure must stop the native loader")
         awaitErrorPage()
-        assertErrorCode("HUB_HTTP_ERROR")
+        assertErrorCode("HUB_HTTP_ERROR (503)")
     }
 
     @Test
@@ -468,9 +468,15 @@ class RowndWebViewInstrumentedTest {
 
     private fun awaitErrorPage() {
         val deadline = SystemClock.elapsedRealtime() + TimeUnit.SECONDS.toMillis(WEBVIEW_TIMEOUT_SECONDS)
+        val rendered = CountDownLatch(1)
         while (SystemClock.elapsedRealtime() < deadline) {
-            if (evaluateJavascript("document.querySelector('h1')?.textContent") == "\"Unable to load this page\"") return
-            SystemClock.sleep(50)
+            // Retry if WebView drops a JavaScript callback while replacing the Hub document.
+            instrumentation.runOnMainSync {
+                webView.evaluateJavascript("document.querySelector('h1')?.textContent") {
+                    if (it == "\"Unable to load this page\"") rendered.countDown()
+                }
+            }
+            if (rendered.await(50, TimeUnit.MILLISECONDS)) return
         }
         throw AssertionError("The local load-error page was not rendered")
     }

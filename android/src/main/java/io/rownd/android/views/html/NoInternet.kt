@@ -5,7 +5,12 @@ import io.rownd.android.Rownd
 import io.rownd.android.util.convertRGBtoString
 import io.rownd.android.views.HubLoadError
 
-internal fun noInternetHTML(context: Context, error: HubLoadError? = null): String {
+internal fun noInternetHTML(context: Context, error: HubLoadError? = null, httpStatus: Int? = null): String {
+    val displayCode = if (error == HubLoadError.HTTP && httpStatus != null) {
+        "${error.code} ($httpStatus)"
+    } else {
+        error?.code
+    }
     val appConfig = Rownd.store.currentState.appConfig
     val fontSize = Rownd.config.customizations.defaultFontSize
     val primaryColor = appConfig?.config?.customizations?.primaryColor ?: "#5b13df"
@@ -61,7 +66,7 @@ internal fun noInternetHTML(context: Context, error: HubLoadError? = null): Stri
                 ${if (error == null) """<div class="wifi ${if (isDarkMode) "wifi-dark" else ""}"></div>""" else ""}
                 <button onclick="tryAgain()">Try again<span></span></button>
                 <button class="close-button" onclick="closePage()">Close</button>
-                ${error?.let { """<p class="error-code">Error code: <code>${it.code}</code><br>Share this code with support if the problem continues.</p>""" } ?: ""}
+                ${displayCode?.let { """<p class="error-code">Error code: <code>$it</code><br>Share this code with support if the problem continues.</p>""" } ?: ""}
             </body>
         </html>
     """.trimIndent()
